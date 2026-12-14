@@ -40,7 +40,7 @@ export default class LensGuardPreferences extends ExtensionPreferences {
         });
         const quickSettingsRow = new Adw.SwitchRow({
             title: 'Show the LensGuard Quick Settings tile',
-            subtitle: 'Show camera status and the active application list in Quick Settings.',
+            subtitle: 'See which apps are using your cameras in Quick Settings.',
         });
         const panelRow = new Adw.SwitchRow({
             title: 'Show the LensGuard panel icon',

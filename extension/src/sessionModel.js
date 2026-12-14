@@ -159,14 +159,17 @@ export function createViewState(snapshot = {}) {
             observerWarningVisible: false,
             unknownCameraActivity: false,
             title: 'LensGuard',
-            subtitle: 'No camera in use',
-            accessibleLabel: 'LensGuard: no camera is in use',
-            tooltip: 'LensGuard: no camera is in use',
+            subtitle: 'No camera use detected',
+            accessibleLabel: 'LensGuard: no camera use detected',
+            tooltip: 'No camera use detected',
             sessions,
         };
     }
 
     const count = sessions.length;
+    const summary = count === 1
+        ? '1 active camera session'
+        : `${count} active camera sessions`;
     return {
         status: ViewStatus.ACTIVE,
         serviceAvailable: true,
@@ -177,15 +180,9 @@ export function createViewState(snapshot = {}) {
         observerWarningVisible: false,
         unknownCameraActivity,
         title: 'Camera in use',
-        subtitle: count === 1
-            ? '1 active application'
-            : `${count} active applications`,
-        accessibleLabel: count === 1
-            ? 'LensGuard: camera in use by 1 application'
-            : `LensGuard: camera in use by ${count} applications`,
-        tooltip: count === 1
-            ? 'Camera in use by 1 application'
-            : `Camera in use by ${count} applications`,
+        subtitle: summary,
+        accessibleLabel: `LensGuard: ${summary}`,
+        tooltip: summary,
         sessions,
     };
 }

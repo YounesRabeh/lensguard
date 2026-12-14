@@ -118,7 +118,7 @@ export async function run() {
         'warning preference did not restore while the service was absent');
 
         await service.start();
-        await waitFor(() => indicator()._toggle.subtitle === 'Camera idle',
+        await waitFor(() => indicator()._toggle.subtitle === 'No camera use detected',
             'initial empty D-Bus snapshot did not render inactive state');
         assert(!indicator()._statusIcon.visible,
             'inactive D-Bus state did not hide the top-bar icon');
@@ -212,7 +212,7 @@ export async function run() {
         settings.set_boolean('show-observer-unavailable-warning', true);
         settings.set_boolean('show-indicator-during-observer-failure', true);
         service.setObserverAvailable(true);
-        await waitFor(() => indicator()._toggle.subtitle === 'Camera idle',
+        await waitFor(() => indicator()._toggle.subtitle === 'No camera use detected',
             'restoring the backend did not return to inactive state');
 
         service.startSession(discord);

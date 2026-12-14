@@ -1,7 +1,7 @@
 {
   "uuid": "lensguard@younesrabeh.github.io",
   "name": "LensGuard",
-  "description": "Shows apps using your camera via V4L2. Requires the separately installed lensguard-service package.",
+  "description": "See which apps are using your cameras. LensGuard detects direct V4L2 camera use and can show different cameras in use at the same time. Requires the separately installed lensguard-service package.",
   "url": "https://github.com/YounesRabeh/lensguard",
   "shell-version": ["50"],
   "version-name": "1.9.0",

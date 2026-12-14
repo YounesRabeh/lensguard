@@ -11,7 +11,7 @@ import {ViewStatus, formatSessionLabel} from './sessionModel.js';
 
 const QUICK_SETTINGS_SUBTITLES = Object.freeze({
     [ViewStatus.ACTIVE]: 'Camera in use',
-    [ViewStatus.INACTIVE]: 'Camera idle',
+    [ViewStatus.INACTIVE]: 'No camera use detected',
     [ViewStatus.UNKNOWN_ACTIVITY]: 'Activity unknown',
     [ViewStatus.OBSERVER_UNAVAILABLE]: 'Monitoring unavailable',
     [ViewStatus.SERVICE_UNAVAILABLE]: 'Service unavailable',
@@ -22,10 +22,10 @@ class LensGuardToggle extends QuickSettings.QuickMenuToggle {
     constructor(openPreferences) {
         super({
             title: 'LensGuard',
-            subtitle: 'Camera idle',
+            subtitle: QUICK_SETTINGS_SUBTITLES[ViewStatus.INACTIVE],
             iconName: 'camera-web-symbolic',
             toggleMode: false,
-            menuButtonAccessibleName: 'Show active camera applications',
+            menuButtonAccessibleName: 'See which apps are using your cameras',
         });
 
         this.name = 'lensguard-quick-toggle';
@@ -74,7 +74,7 @@ class LensGuardToggle extends QuickSettings.QuickMenuToggle {
 
         if (state.sessions.length === 0) {
             if (!state.unknownCameraActivity)
-                this._addInformationItem('No applications are using a camera.');
+                this._addInformationItem('No camera use detected.');
             return;
         }
 

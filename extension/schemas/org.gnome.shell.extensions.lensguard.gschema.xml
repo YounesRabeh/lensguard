@@ -6,7 +6,7 @@
       <default>false</default>
       <summary>Show the LensGuard Quick Settings tile</summary>
       <description>
-        Show camera status and the active application list in Quick Settings.
+        See which apps are using your cameras in Quick Settings.
       </description>
     </key>
     <key name="show-panel-indicator" type="b">
