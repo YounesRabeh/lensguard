@@ -44,7 +44,7 @@ archive_version=$(unzip -p "$extension" metadata.json | jq -r '."version-name"')
         "$archive_version" "$version" >&2
     exit 1
 }
-unzip -p "$extension" metadata.json | jq -e '."shell-version" == ["50"]' >/dev/null
+unzip -p "$extension" metadata.json | jq -e '."shell-version" == ["50", "51"]' >/dev/null
 extension_entries=$(unzip -Z1 "$extension")
 if rg -q '(^|/)(tests?|fixtures|mocks?)/|mockDataProvider|gnomeSmoke|gnomeScreenshot' \
     <<<"$extension_entries"; then

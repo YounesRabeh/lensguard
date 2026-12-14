@@ -3,7 +3,7 @@
   "name": "LensGuard",
   "description": "See which apps are using your cameras. LensGuard detects direct V4L2 camera use and can show different cameras in use at the same time. Requires the separately installed lensguard-service package.",
   "url": "https://github.com/YounesRabeh/lensguard",
-  "shell-version": ["50"],
+  "shell-version": ["50", "51"],
   "version-name": "1.9.0",
   "settings-schema": "org.gnome.shell.extensions.lensguard"
 }
