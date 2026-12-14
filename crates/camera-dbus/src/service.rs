@@ -236,6 +236,7 @@ impl DbusService {
     }
 
     /// Returns the owned D-Bus connection.
+    #[must_use]
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
@@ -298,7 +299,7 @@ mod tests {
         let empty = CameraMonitorInterface::new(state.clone()).snapshot();
         assert!(!empty.active());
         assert_eq!(session_count(&empty), 0);
-        assert!(snapshot_sessions(&empty).is_empty());
+        assert_eq!(snapshot_sessions(&empty), []);
 
         state.apply(MonitorEvent::SessionStarted(session("z-last")));
         let single = CameraMonitorInterface::new(state.clone()).snapshot();

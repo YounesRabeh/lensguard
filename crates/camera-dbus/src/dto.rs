@@ -108,7 +108,7 @@ mod tests {
         };
 
         let dto = SessionDto::from(&session);
-        assert!(dto.application_id.is_empty());
+        assert_eq!(dto.application_id, "");
         assert_eq!(dto.process_id, 0);
     }
 }

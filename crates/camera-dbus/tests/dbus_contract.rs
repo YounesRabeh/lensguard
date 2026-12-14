@@ -38,7 +38,7 @@ impl TestBus {
             panic!("isolated dbus-daemon exited before printing an address: {stderr}");
         });
         let address = address.unwrap();
-        assert!(!address.is_empty());
+        assert_ne!(address, "");
         Self { child, address }
     }
 
@@ -118,7 +118,7 @@ async fn service_owns_name_and_exposes_initial_contract_then_releases_cleanly() 
         VERSION
     );
     let sessions: Vec<SessionDto> = client.call("GetActiveSessions", &()).await.unwrap();
-    assert!(sessions.is_empty());
+    assert_eq!(sessions, []);
 
     let introspection = zbus::fdo::IntrospectableProxy::builder(&client_connection)
         .destination(BUS_NAME)
@@ -291,7 +291,7 @@ async fn stop_event_updates_properties_and_signals() {
         (false, 0, true)
     );
     assert!(!client.get_property::<bool>("Active").await.unwrap());
-    assert!(service.snapshot().await.unwrap().active_sessions.is_empty());
+    assert_eq!(service.snapshot().await.unwrap().active_sessions, []);
 
     service.shutdown().await.unwrap();
 }
@@ -378,6 +378,6 @@ async fn unknown_suppression_is_diagnostic_only() {
         3
     );
     let sessions: Vec<SessionDto> = client.call("GetActiveSessions", &()).await.unwrap();
-    assert!(sessions.is_empty());
+    assert_eq!(sessions, []);
     service.shutdown().await.unwrap();
 }

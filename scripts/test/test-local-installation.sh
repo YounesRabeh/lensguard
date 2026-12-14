@@ -28,7 +28,10 @@ trap cleanup EXIT
 test_home=$test_root/home
 data_home=$test_root/data
 config_home=$test_root/config
-mkdir -p -- "$test_home" "$data_home" "$config_home"
+system_data=$test_root/system-data
+runtime_dir=$test_root/runtime
+mkdir -p -- "$test_home" "$data_home" "$config_home" "$system_data"
+mkdir -m 700 -- "$runtime_dir"
 printf '%s\n' 'must survive LensGuard uninstall' > "$data_home/unrelated-sentinel"
 
 run_installer() {
@@ -72,6 +75,7 @@ grep -Fq 'Type=dbus' "$installed_unit"
 grep -Fq 'BusName=io.github.younesrabeh.CameraMonitor' "$installed_unit"
 grep -Fq 'Restart=on-failure' "$installed_unit"
 grep -Fq 'SystemdService=camera-monitor.service' "$installed_activation"
+grep -Fxq "Exec=\"$installed_binary\" --log-level info run" "$installed_activation"
 if grep -RqE '(^|[[:space:]])(sudo|pkexec)([[:space:]]|$)' \
     "$repo_root/scripts/install/install-local.sh" \
     "$repo_root/scripts/install/uninstall-local.sh"; then
@@ -106,12 +110,18 @@ saved_preference=$(env \
 [[ $saved_preference == false ]]
 [[ $(find "$data_home/gnome-shell/extensions" -mindepth 1 -maxdepth 1 -type d | wc -l) -eq 1 ]]
 
+# Exercise activation of the installed binary without connecting the temporary
+# install to the system observer, which only accepts system-installed daemons.
+sed -i '/^Exec=/s/ run$/ serve-dbus/' "$installed_activation"
+
 activate_once() {
     # shellcheck disable=SC2016 # The inner bash process expands these expressions.
     env \
         HOME="$test_home" \
         XDG_DATA_HOME="$data_home" \
+        XDG_DATA_DIRS="$system_data" \
         XDG_CONFIG_HOME="$config_home" \
+        XDG_RUNTIME_DIR="$runtime_dir" \
         timeout 15 dbus-run-session -- bash -c '
             set -euo pipefail
             response=$(gdbus call --session \
@@ -119,11 +129,18 @@ activate_once() {
                 --object-path "$2" \
                 --method "$3.Ping")
             [[ $response == *pong* ]]
-            owner=$(gdbus call --session \
+            owner_pid=$(gdbus call --session \
                 --dest org.freedesktop.DBus \
                 --object-path /org/freedesktop/DBus \
-                --method org.freedesktop.DBus.NameHasOwner "$1")
-            [[ $owner == *true* ]]
+                --method org.freedesktop.DBus.GetConnectionUnixProcessID "$1")
+            [[ $owner_pid =~ ^\(uint32\ ([1-9][0-9]*),\)$ ]]
+            pid=${BASH_REMATCH[1]}
+
+            # Keep the bus alive while the activated daemon shuts down.
+            kill -TERM "$pid"
+            while kill -0 "$pid" 2>/dev/null; do
+                sleep 0.05
+            done
         ' lensguard-activation "$bus_name" "$object_path" "$interface_name"
 }
 

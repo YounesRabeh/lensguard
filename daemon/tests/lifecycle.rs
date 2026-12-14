@@ -371,7 +371,7 @@ async fn backend_failure_clears_stale_sessions_and_updates_availability() {
     wait_property(&client, "Active", false).await;
 
     let sessions: Vec<SessionDto> = client.call("GetActiveSessions", &()).await.unwrap();
-    assert!(sessions.is_empty());
+    assert_eq!(sessions, []);
     shutdown.store(true, Ordering::Release);
     assert_eq!(supervisor.await.unwrap(), SupervisorExit::Shutdown);
     stop_pipeline(pipeline).await;
