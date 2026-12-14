@@ -15,7 +15,6 @@ const QUICK_SETTINGS_SUBTITLES = Object.freeze({
     [ViewStatus.UNKNOWN_ACTIVITY]: 'Activity unknown',
     [ViewStatus.OBSERVER_UNAVAILABLE]: 'Monitoring unavailable',
     [ViewStatus.SERVICE_UNAVAILABLE]: 'Service unavailable',
-    [ViewStatus.INSTALLATION_CONFLICT]: 'Installation conflict',
 });
 
 const LensGuardToggle = GObject.registerClass(
@@ -54,12 +53,6 @@ class LensGuardToggle extends QuickSettings.QuickMenuToggle {
             state.subtitle);
 
         this._sessionSection.removeAll();
-        if (state.status === 'installation-conflict') {
-            this._addInformationItem(
-                'Remove either the GNOME Store copy or the system package copy.');
-            return;
-        }
-
         if (state.status === 'service-unavailable') {
             this._addInformationItem(
                 state.observerWarningVisible

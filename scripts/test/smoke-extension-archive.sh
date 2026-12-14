@@ -29,7 +29,7 @@ grep -Fq "\"version-name\": \"$workspace_version\"" <<<"$metadata" || {
 }
 
 for required_file in \
-    metadata.json extension.js prefs.js \
+    LICENSE metadata.json extension.js prefs.js \
     schemas/org.gnome.shell.extensions.lensguard.gschema.xml \
     src/dbusClient.js src/indicator.js src/preferences.js src/sessionModel.js; do
     grep -Fxq "$required_file" <<<"$entries" || {

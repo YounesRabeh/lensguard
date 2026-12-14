@@ -6,7 +6,6 @@ export const ViewStatus = Object.freeze({
     OBSERVER_UNAVAILABLE: 'observer-unavailable',
     UNKNOWN_ACTIVITY: 'unknown-activity',
     SERVICE_UNAVAILABLE: 'service-unavailable',
-    INSTALLATION_CONFLICT: 'installation-conflict',
 });
 
 const UNSAFE_DISPLAY_CHARACTERS =
@@ -84,26 +83,6 @@ export function formatSessionLabel(session) {
     return `${session.applicationName} — ${session.cameraName}`;
 }
 
-export function applyInstallationConflictToViewState(state, conflict) {
-    if (!conflict)
-        return state;
-
-    return {
-        status: ViewStatus.INSTALLATION_CONFLICT,
-        serviceAvailable: false,
-        observerAvailable: false,
-        cameraActive: false,
-        panelIconVisible: true,
-        panelIconName: 'dialog-warning-symbolic',
-        observerWarningVisible: true,
-        title: 'Lens Guard conflict',
-        subtitle: 'Multiple extension copies installed',
-        accessibleLabel: 'Lens Guard has conflicting extension installations',
-        tooltip: 'Lens Guard: conflicting extension installations',
-        sessions: [],
-    };
-}
-
 export function createViewState(snapshot = {}) {
     const serviceAvailable = snapshot.serviceAvailable !== false;
     if (!serviceAvailable) {
@@ -146,7 +125,6 @@ export function createViewState(snapshot = {}) {
             observerWarningVisible: true,
             observerAvailability: snapshot.observerAvailability ??
                 'connection-failed',
-            observerStatusDetail: snapshot.observerStatusDetail ?? '',
             unknownCameraActivity: false,
             sessions,
         };

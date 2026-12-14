@@ -90,10 +90,7 @@ export function normalizeDbusSnapshot(properties, methodReply) {
             serviceAvailable: false,
             observerAvailable: false,
             observerAvailability: 'not-installed',
-            observerStatusDetail: '',
             unknownCameraActivity: false,
-            suppressedBrokerEvents: 0n,
-            suppressedUnknownEvents: 0n,
             sessions: [],
         };
     }
@@ -103,16 +100,7 @@ export function normalizeDbusSnapshot(properties, methodReply) {
         observerAvailable: properties.observerAvailable === true,
         observerAvailability: normalizeIdentifier(properties.observerAvailability) ??
             'connection-failed',
-        observerStatusDetail: normalizeDisplayText(properties.observerStatusDetail, ''),
         unknownCameraActivity: properties.unknownCameraActivity === true,
-        suppressedBrokerEvents: isUint64(properties.suppressedBrokerEvents)
-            ? properties.suppressedBrokerEvents : 0n,
-        suppressedUnknownEvents: isUint64(properties.suppressedUnknownEvents)
-            ? properties.suppressedUnknownEvents : 0n,
-        reportedActive: properties.active === true,
-        reportedSessionCount: Number.isInteger(properties.activeSessionCount)
-            ? properties.activeSessionCount
-            : 0,
         sessions: normalizeDbusSessions(methodReply),
     };
 }

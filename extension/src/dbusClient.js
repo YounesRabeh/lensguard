@@ -17,14 +17,9 @@ const STATE_SIGNALS = new Set([
     'ObserverStatusChanged',
 ]);
 const STATE_PROPERTIES = new Set([
-    'Active',
-    'ActiveSessionCount',
     'ObserverAvailable',
     'ObserverAvailability',
-    'ObserverStatusDetail',
     'UnknownCameraActivity',
-    'SuppressedBrokerEvents',
-    'SuppressedUnknownEvents',
 ]);
 
 function defaultWatchName(onAppeared, onVanished) {
@@ -152,6 +147,7 @@ export class DbusClient {
         if (!this._running)
             return;
 
+        // Ignore replies from a previous owner if the service restarts.
         this._generation++;
         const generation = this._generation;
         this._detachProxy();
@@ -244,8 +240,6 @@ export class DbusClient {
         this._refreshInFlight = true;
         this._refreshAgain = false;
 
-        // Reading all three cached properties is part of every synchronization.
-        this._readProperties(proxy);
         try {
             const reply = await this._callProxy(proxy, cancellable);
             if (!this._isCurrent(generation) || proxy !== this._proxy)
@@ -279,21 +273,12 @@ export class DbusClient {
     _readProperties(proxy) {
         return {
             serviceAvailable: true,
-            active: readCachedProperty(proxy, 'Active', 'b', false),
-            activeSessionCount: readCachedProperty(
-                proxy, 'ActiveSessionCount', 'u', 0),
             observerAvailable: readCachedProperty(
                 proxy, 'ObserverAvailable', 'b', false),
             observerAvailability: readCachedProperty(
                 proxy, 'ObserverAvailability', 's', 'connection-failed'),
-            observerStatusDetail: readCachedProperty(
-                proxy, 'ObserverStatusDetail', 's', ''),
             unknownCameraActivity: readCachedProperty(
                 proxy, 'UnknownCameraActivity', 'b', false),
-            suppressedBrokerEvents: readCachedProperty(
-                proxy, 'SuppressedBrokerEvents', 't', 0n),
-            suppressedUnknownEvents: readCachedProperty(
-                proxy, 'SuppressedUnknownEvents', 't', 0n),
         };
     }
 

@@ -29,6 +29,7 @@ sed -i -E \
 gnome-extensions pack \
     --force \
     --quiet \
+    --extra-source="$repo_root/LICENSE" \
     --extra-source="$package_source/src" \
     --out-dir "$output_dir" \
     "$package_source"
@@ -49,6 +50,7 @@ fi
 
 archive_entries=$(unzip -Z1 "$archive")
 for required_file in \
+    LICENSE \
     metadata.json \
     extension.js \
     prefs.js \
@@ -56,7 +58,6 @@ for required_file in \
     src/dbusClient.js \
     src/dbusPayload.js \
     src/indicator.js \
-    src/installationConflict.js \
     src/preferences.js \
     src/sessionModel.js; do
     if ! grep -Fxq "$required_file" <<<"$archive_entries"; then

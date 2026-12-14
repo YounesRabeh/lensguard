@@ -36,14 +36,9 @@ async function waitFor(predicate, message) {
 class FakeProxy {
     constructor() {
         this.properties = {
-            Active: true,
-            ActiveSessionCount: 1,
             ObserverAvailable: true,
             ObserverAvailability: 'available',
-            ObserverStatusDetail: '',
             UnknownCameraActivity: false,
-            SuppressedBrokerEvents: 0n,
-            SuppressedUnknownEvents: 0n,
         };
         this.sessions = [[
             'initial', '', 'Initial app', 'camera', 'Initial camera',
@@ -69,15 +64,10 @@ class FakeProxy {
 
     get_cached_property(name) {
         const value = this.properties[name];
-        if (name === 'Active' || name === 'ObserverAvailable' ||
-            name === 'UnknownCameraActivity')
+        if (name === 'ObserverAvailable' || name === 'UnknownCameraActivity')
             return GLib.Variant.new_boolean(value);
-        if (name === 'ActiveSessionCount')
-            return GLib.Variant.new_uint32(value);
-        if (name === 'ObserverAvailability' || name === 'ObserverStatusDetail')
+        if (name === 'ObserverAvailability')
             return GLib.Variant.new_string(value);
-        if (name === 'SuppressedBrokerEvents' || name === 'SuppressedUnknownEvents')
-            return GLib.Variant.new_uint64(value);
         return null;
     }
 
@@ -95,12 +85,8 @@ class FakeProxy {
         }
     }
 
-    emitPropertyChange() {
-        const changed = {
-            deepUnpack: () => ({
-                Active: GLib.Variant.new_boolean(this.properties.Active),
-            }),
-        };
+    emitPropertyChange(properties) {
+        const changed = new GLib.Variant('a{sv}', properties);
         for (const {signalName, callback} of this._handlers.values()) {
             if (signalName === 'g-properties-changed')
                 callback(this, changed, []);
@@ -143,13 +129,21 @@ assertEqual(proxy.callCount, 1, 'initial synchronization fetches sessions once')
 assertEqual(states.at(-1).sessions[0].applicationName, 'Initial app',
     'initial method payload reaches the view state');
 
-proxy.emitStateSignal();
-proxy.emitStateSignal();
-proxy.emitPropertyChange();
+proxy.emitPropertyChange({SuppressedBrokerEvents: GLib.Variant.new_uint64(1)});
+await delay(20);
+assertEqual(proxy.callCount, 1, 'diagnostic counters do not trigger a refresh');
+
+proxy.emitPropertyChange({ObserverAvailable: GLib.Variant.new_boolean(true)});
 await waitFor(() => proxy.callCount === 2,
+    'observer property change did not trigger a refresh');
+
+proxy.emitStateSignal();
+proxy.emitStateSignal();
+proxy.emitPropertyChange({ObserverAvailable: GLib.Variant.new_boolean(true)});
+await waitFor(() => proxy.callCount === 3,
     'signal burst did not trigger a refresh');
 await delay(20);
-assertEqual(proxy.callCount, 2, 'signal burst is coalesced into one refresh');
+assertEqual(proxy.callCount, 3, 'signal burst is coalesced into one refresh');
 
 vanishedCallback();
 assertEqual(states.at(-1).status, 'service-unavailable',

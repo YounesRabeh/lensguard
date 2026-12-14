@@ -71,8 +71,6 @@ function testSnapshotValidation() {
         serviceAvailable: true,
         observerAvailable: true,
         observerAvailability: 'available',
-        active: true,
-        activeSessionCount: 1,
     }, [[VALID_SESSION]]);
     assert(available.observerAvailable, 'valid observer property is retained');
     assertEqual(available.sessions.length, 1, 'valid snapshot includes sessions');

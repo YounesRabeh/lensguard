@@ -2,7 +2,6 @@
 
 import {
     ViewStatus,
-    applyInstallationConflictToViewState,
     createViewState,
     formatSessionLabel,
     normalizeSessions,
@@ -142,21 +141,6 @@ function testUnknownActivityNeverCreatesDirectSessionState() {
         'unknown ownership is distinguishable from direct capture');
 }
 
-function testInstallationConflict() {
-    const normal = createViewState({observerAvailable: true, sessions: []});
-    const conflict = applyInstallationConflictToViewState(normal, true);
-    assertEqual(conflict.status, ViewStatus.INSTALLATION_CONFLICT,
-        'duplicate extension copies produce an explicit conflict state');
-    assertEqual(conflict.subtitle, 'Multiple extension copies installed',
-        'conflict state explains the duplicate installation');
-    assert(!conflict.cameraActive,
-        'installation conflict does not claim camera activity');
-    assertEqual(conflict.sessions.length, 0,
-        'installation conflict does not expose stale sessions');
-    assert(applyInstallationConflictToViewState(normal, false) === normal,
-        'no conflict preserves the original state');
-}
-
 function testSafeUnusualApplicationNames() {
     const sessions = normalizeSessions([{
         sessionId: 'unusual',
@@ -185,7 +169,6 @@ testStableOrdering();
 testObserverUnavailable();
 testServiceUnavailable();
 testUnknownActivityNeverCreatesDirectSessionState();
-testInstallationConflict();
 testSafeUnusualApplicationNames();
 
 print('Session model tests passed.');
