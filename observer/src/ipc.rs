@@ -1,6 +1,8 @@
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::time::Duration;
+use tokio::time::timeout;
 
 use camera_core::{
     MAX_OBSERVER_MESSAGE_SIZE, OBSERVER_SCHEMA_VERSION, ObserverAvailability,
@@ -18,6 +20,7 @@ pub struct RoutedMessage {
 }
 
 pub struct SharedStatus {
+    pub active: RwLock<BTreeMap<super::CandidateKey, camera_core::DirectCaptureEvent>>,
     pub availability: RwLock<(ObserverAvailability, String)>,
     pub messages: broadcast::Sender<RoutedMessage>,
     pub diagnostics: RwLock<BTreeMap<u32, SuppressionDiagnostics>>,
@@ -55,7 +58,8 @@ async fn serve_client(
             "IPC peer is not the installed LensGuard user daemon",
         ));
     }
-    let hello: ObserverClientMessage = read_message(&mut stream).await?;
+    let hello: ObserverClientMessage =
+        timeout(Duration::from_secs(2), read_message(&mut stream)).await??;
     if !matches!(
         hello,
         ObserverClientMessage::Hello { schema_version: OBSERVER_SCHEMA_VERSION, ref service_version }
@@ -82,32 +86,30 @@ async fn serve_client(
         },
     )
     .await?;
-    let (availability, detail) = shared.availability.read().await.clone();
-    write_message(
-        &mut stream,
-        &ObserverMessage::Availability {
-            availability,
-            detail,
-        },
-    )
-    .await?;
-    let diagnostics = shared
-        .diagnostics
-        .read()
-        .await
-        .get(&user_id)
-        .copied()
-        .unwrap_or_default();
-    write_message(&mut stream, &ObserverMessage::Diagnostics { diagnostics }).await?;
+    let (snapshot, mut messages) = shared.subscribe(user_id).await;
+    for message in snapshot {
+        write_message(&mut stream, &message).await?;
+    }
+    forward_updates(&mut stream, user_id, &mut messages).await
+}
 
-    let mut messages = shared.messages.subscribe();
+async fn forward_updates(
+    stream: &mut UnixStream,
+    user_id: u32,
+    messages: &mut broadcast::Receiver<RoutedMessage>,
+) -> io::Result<()> {
+    // After hello the socket is one-way. Detect EOF even when cameras are idle.
+    let mut byte = [0];
     loop {
-        let routed = messages
-            .recv()
-            .await
-            .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))?;
+        let routed = tokio::select! {
+            read = stream.read(&mut byte) => {
+                if read? == 0 { return Ok(()); }
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected client data"));
+            }
+            result = messages.recv() => result.map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe,error))?,
+        };
         if routed.user_id.is_none() || routed.user_id == Some(user_id) {
-            write_message(&mut stream, &routed.message).await?;
+            write_message(stream, &routed.message).await?;
         }
     }
 }
@@ -172,11 +174,67 @@ async fn write_message<T: serde::Serialize>(stream: &mut UnixStream, value: &T) 
             "oversized observer message",
         ));
     }
-    stream
-        .write_u32(u32::try_from(payload.len()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "oversized observer message")
-        })?)
-        .await?;
-    stream.write_all(&payload).await?;
-    stream.flush().await
+    timeout(Duration::from_secs(2), async {
+        stream
+            .write_u32(u32::try_from(payload.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "oversized observer message")
+            })?)
+            .await?;
+        stream.write_all(&payload).await?;
+        stream.flush().await
+    })
+    .await?
+}
+
+impl SharedStatus {
+    // Writers broadcast while holding the corresponding lock. No socket I/O under locks.
+    pub async fn subscribe(
+        &self,
+        user_id: u32,
+    ) -> (Vec<ObserverMessage>, broadcast::Receiver<RoutedMessage>) {
+        let active = self.active.read().await;
+        let status = self.availability.read().await;
+        let diagnostics = self.diagnostics.read().await;
+        let receiver = self.messages.subscribe();
+        let mut snapshot = vec![
+            ObserverMessage::Availability {
+                availability: status.0,
+                detail: status.1.clone(),
+            },
+            ObserverMessage::Diagnostics {
+                diagnostics: diagnostics.get(&user_id).copied().unwrap_or_default(),
+            },
+        ];
+        {
+            // A subscriber may join part-way through a recovery replay.
+            let mut events: Vec<_> = active
+                .iter()
+                .filter(|(key, _)| key.user_id == user_id)
+                .map(|(_, event)| event)
+                .collect();
+            events.sort_by_key(|event| event.timestamp_monotonic_ns);
+            snapshot.extend(events.into_iter().map(|event| ObserverMessage::Capture {
+                event: Box::new(event.clone()),
+            }));
+        }
+        (snapshot, receiver)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn idle_peer_disconnect_ends_subscription() {
+        let (mut server, client) = UnixStream::pair().unwrap();
+        let (_sender, mut messages) = broadcast::channel(1);
+        drop(client);
+        timeout(
+            Duration::from_secs(1),
+            forward_updates(&mut server, 1, &mut messages),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
 }

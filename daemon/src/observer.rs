@@ -47,6 +47,7 @@ impl ObserverError {
 
 pub struct ObserverEventSource {
     stream: UnixStream,
+    frame: FrameReader,
     sessions: V4l2SessionMachine,
     pending: VecDeque<MonitorEvent>,
 }
@@ -88,6 +89,7 @@ impl ObserverEventSource {
         }
         Ok(Self {
             stream,
+            frame: FrameReader::default(),
             sessions: V4l2SessionMachine::new(),
             pending: VecDeque::new(),
         })
@@ -106,7 +108,7 @@ impl ObserverEventSource {
             return Ok(Some(event));
         }
         self.stream.set_read_timeout(Some(timeout))?;
-        let message = match read_message(&mut self.stream) {
+        let message = match self.frame.read(&mut self.stream) {
             Ok(message) => message,
             Err(ObserverError::Io(error))
                 if matches!(
@@ -198,16 +200,49 @@ pub fn write_message<T: serde::Serialize>(
 pub fn read_message<T: serde::de::DeserializeOwned>(
     reader: &mut impl Read,
 ) -> Result<T, ObserverError> {
-    let mut length = [0_u8; 4];
-    reader.read_exact(&mut length)?;
-    let length =
-        usize::try_from(u32::from_be_bytes(length)).map_err(|_| ObserverError::OversizedMessage)?;
-    if length == 0 || length > MAX_OBSERVER_MESSAGE_SIZE {
-        return Err(ObserverError::OversizedMessage);
+    FrameReader::default().read(reader)
+}
+
+// A polling timeout can split either the length prefix or the JSON body.
+#[derive(Default)]
+struct FrameReader {
+    buffer: Vec<u8>,
+    filled: usize,
+}
+
+impl FrameReader {
+    fn read<T: serde::de::DeserializeOwned>(
+        &mut self,
+        reader: &mut impl Read,
+    ) -> Result<T, ObserverError> {
+        self.fill(reader, 4)?;
+        let length = usize::try_from(u32::from_be_bytes(
+            self.buffer[..4].try_into().expect("complete header"),
+        ))
+        .map_err(|_| ObserverError::OversizedMessage)?;
+        if length == 0 || length > MAX_OBSERVER_MESSAGE_SIZE {
+            return Err(ObserverError::OversizedMessage);
+        }
+        self.fill(reader, 4 + length)?;
+        self.filled = 0;
+        Ok(serde_json::from_slice(&self.buffer[4..])?)
     }
-    let mut payload = vec![0; length];
-    reader.read_exact(&mut payload)?;
-    Ok(serde_json::from_slice(&payload)?)
+
+    fn fill(&mut self, reader: &mut impl Read, size: usize) -> io::Result<()> {
+        if self.filled >= size {
+            return Ok(());
+        }
+        self.buffer.resize(size, 0);
+        while self.filled < size {
+            match reader.read(&mut self.buffer[self.filled..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => self.filled += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +380,26 @@ mod tests {
         ));
         server.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn polling_resumes_partial_headers_and_payloads() {
+        use std::io::Write;
+        let (mut client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let mut reader = super::FrameReader::default();
+        let mut wire = Vec::new();
+        write_message(&mut wire, &"first").unwrap();
+        for part in [&wire[..2], &wire[2..6]] {
+            server.write_all(part).unwrap();
+            assert!(
+                matches!(reader.read::<String>(&mut client), Err(ObserverError::Io(e)) if e.kind()==std::io::ErrorKind::WouldBlock)
+            );
+        }
+        server.write_all(&wire[6..]).unwrap();
+        write_message(&mut server, &"next").unwrap();
+        assert_eq!(reader.read::<String>(&mut client).unwrap(), "first");
+        assert_eq!(reader.read::<String>(&mut client).unwrap(), "next");
     }
 
     #[test]

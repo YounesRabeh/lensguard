@@ -1,0 +1,5 @@
+--target=bpf
+-g
+-O2
+-Wall
+-Werror

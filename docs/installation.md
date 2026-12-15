@@ -220,7 +220,8 @@ trusted-broker policy. Per-user Store extension files are never modified by nati
 
 ## Requirements
 
-- Linux with eBPF tracepoint and perf-event support
+- Linux with `pidfd_open`, eBPF tracepoints, perf events and kernel BTF at
+  `/sys/kernel/btf/vmlinux` for [CO-RE](architecture.md#kernel-compatibility)
 - systemd system and user managers
 - a kernel policy that permits the package's bounded capabilities
 - A GNOME Shell version listed in [the extension metadata](../extension/metadata.json)

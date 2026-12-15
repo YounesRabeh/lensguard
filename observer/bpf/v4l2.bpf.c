@@ -20,17 +20,15 @@ struct bpf_map_def {
     u32 map_flags;
 };
 
-struct syscall_enter {
-    u64 common;
-    s64 syscall_nr;
-    u64 args[6];
-};
+/* These are the per-syscall tracepoint records, not raw_syscalls records.
+ * Only declare fields we read. Aya relocates their offsets using kernel BTF. */
+struct syscall_trace_enter {
+    unsigned long args[3];
+} __attribute__((preserve_access_index));
 
-struct syscall_exit {
-    u64 common;
-    s64 syscall_nr;
-    s64 ret;
-};
+struct syscall_trace_exit {
+    long ret;
+} __attribute__((preserve_access_index));
 
 struct pending_ioctl {
     s32 fd;
@@ -52,9 +50,21 @@ struct kernel_event {
 };
 
 struct bpf_map_def SEC("maps") EVENTS = {
+#ifdef USE_RING_BUFFER
+    .type = 27, /* BPF_MAP_TYPE_RINGBUF */
+    .max_entries = 1 << 20,
+#else
     .type = BPF_MAP_TYPE_PERF_EVENT_ARRAY,
     .key_size = sizeof(u32),
     .value_size = sizeof(u32),
+#endif
+};
+
+struct bpf_map_def SEC("maps") LOSSES = {
+    .type = 2, /* BPF_MAP_TYPE_ARRAY */
+    .key_size = sizeof(u32),
+    .value_size = sizeof(u64),
+    .max_entries = 2,
 };
 
 struct bpf_map_def SEC("maps") PENDING_IOCTL = {
@@ -74,15 +84,8 @@ struct bpf_map_def SEC("maps") PENDING_CLOSE = {
 struct bpf_map_def SEC("maps") ACTIVE_CAPTURE = {
     .type = BPF_MAP_TYPE_HASH,
     .key_size = sizeof(struct capture_key),
-    .value_size = sizeof(u32),
+    .value_size = sizeof(struct kernel_event),
     .max_entries = 16384,
-};
-
-struct bpf_map_def SEC("maps") ACTIVE_TGID = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(u32),
-    .value_size = sizeof(u32),
-    .max_entries = 4096,
 };
 
 static u64 (*bpf_get_current_pid_tgid)(void) = (void *)14;
@@ -91,7 +94,17 @@ static u64 (*bpf_ktime_get_ns)(void) = (void *)5;
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, u64 flags) = (void *)2;
 static long (*bpf_map_delete_elem)(void *map, const void *key) = (void *)3;
+static __attribute__((always_inline)) void record_loss(u32 index) {
+    u64 *count = bpf_map_lookup_elem(&LOSSES, &index);
+    if (count)
+        __sync_fetch_and_add(count, 1);
+}
+
+#ifdef USE_RING_BUFFER
+static long (*bpf_ringbuf_output)(void *, const void *, u64, u64) = (void *)130;
+#else
 static long (*bpf_perf_event_output)(void *ctx, void *map, u64 flags, const void *data, u64 size) = (void *)25;
+#endif
 
 static __attribute__((always_inline)) void emit(void *ctx, s32 fd, u32 operation, s64 result) {
     struct kernel_event event = {
@@ -102,43 +115,33 @@ static __attribute__((always_inline)) void emit(void *ctx, s32 fd, u32 operation
         .operation = operation,
         .result = result,
     };
-    bpf_perf_event_output(ctx, &EVENTS, BPF_F_CURRENT_CPU, &event, sizeof(event));
-}
-
-static __attribute__((always_inline)) void increment_tgid(u32 tgid) {
-    u32 one = 1;
-    u32 *count = bpf_map_lookup_elem(&ACTIVE_TGID, &tgid);
-    if (count)
-        __sync_fetch_and_add(count, 1);
-    else
-        bpf_map_update_elem(&ACTIVE_TGID, &tgid, &one, BPF_ANY);
-}
-
-static __attribute__((always_inline)) void decrement_tgid(u32 tgid) {
-    u32 *count = bpf_map_lookup_elem(&ACTIVE_TGID, &tgid);
-    if (!count)
-        return;
-    if (*count <= 1)
-        bpf_map_delete_elem(&ACTIVE_TGID, &tgid);
-    else
-        /* Clang 18's BPF backend cannot select AtomicLoadSub. BPF XADD with
-         * the two's-complement value is the equivalent atomic decrement. */
-        __sync_fetch_and_add(count, (u32)-1);
+    if (operation == 1) {
+        struct capture_key key = {.tgid = event.pid_tgid >> 32, .fd = fd};
+        if (bpf_map_update_elem(&ACTIVE_CAPTURE, &key, &event, BPF_ANY))
+            record_loss(1);
+    }
+#ifdef USE_RING_BUFFER
+    if (bpf_ringbuf_output(&EVENTS, &event, sizeof(event), 0))
+#else
+    if (bpf_perf_event_output(ctx, &EVENTS, BPF_F_CURRENT_CPU, &event, sizeof(event)))
+#endif
+        record_loss(0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_ioctl")
-int enter_ioctl(struct syscall_enter *ctx) {
+int enter_ioctl(struct syscall_trace_enter *ctx) {
     u32 command = (u32)ctx->args[1];
     if (command != VIDIOC_STREAMON && command != VIDIOC_STREAMOFF)
         return 0;
     u64 pid_tgid = bpf_get_current_pid_tgid();
     struct pending_ioctl pending = {.fd = (s32)ctx->args[0], .command = command};
-    bpf_map_update_elem(&PENDING_IOCTL, &pid_tgid, &pending, BPF_ANY);
+    if (bpf_map_update_elem(&PENDING_IOCTL, &pid_tgid, &pending, BPF_ANY))
+        record_loss(1);
     return 0;
 }
 
 SEC("tracepoint/syscalls/sys_exit_ioctl")
-int exit_ioctl(struct syscall_exit *ctx) {
+int exit_ioctl(struct syscall_trace_exit *ctx) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     struct pending_ioctl *pending = bpf_map_lookup_elem(&PENDING_IOCTL, &pid_tgid);
     if (!pending)
@@ -150,33 +153,25 @@ int exit_ioctl(struct syscall_exit *ctx) {
     u32 tgid = (u32)(pid_tgid >> 32);
     struct capture_key key = {.tgid = tgid, .fd = copy.fd};
     if (copy.command == VIDIOC_STREAMON) {
-        u32 one = 1;
-        if (!bpf_map_lookup_elem(&ACTIVE_CAPTURE, &key)) {
-            bpf_map_update_elem(&ACTIVE_CAPTURE, &key, &one, BPF_ANY);
-            increment_tgid(tgid);
-        }
         emit(ctx, copy.fd, 1, ctx->ret);
-    } else {
-        if (bpf_map_lookup_elem(&ACTIVE_CAPTURE, &key)) {
-            bpf_map_delete_elem(&ACTIVE_CAPTURE, &key);
-            decrement_tgid(tgid);
-        }
+    } else if (bpf_map_delete_elem(&ACTIVE_CAPTURE, &key) == 0) {
         emit(ctx, copy.fd, 2, ctx->ret);
     }
     return 0;
 }
 
 SEC("tracepoint/syscalls/sys_enter_close")
-int enter_close(struct syscall_enter *ctx) {
+int enter_close(struct syscall_trace_enter *ctx) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     struct capture_key key = {.tgid = (u32)(pid_tgid >> 32), .fd = (s32)ctx->args[0]};
-    if (bpf_map_lookup_elem(&ACTIVE_CAPTURE, &key))
-        bpf_map_update_elem(&PENDING_CLOSE, &pid_tgid, &key.fd, BPF_ANY);
+    if (bpf_map_lookup_elem(&ACTIVE_CAPTURE, &key) &&
+        bpf_map_update_elem(&PENDING_CLOSE, &pid_tgid, &key.fd, BPF_ANY))
+        record_loss(1);
     return 0;
 }
 
 SEC("tracepoint/syscalls/sys_exit_close")
-int exit_close(struct syscall_exit *ctx) {
+int exit_close(struct syscall_trace_exit *ctx) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     s32 *fd = bpf_map_lookup_elem(&PENDING_CLOSE, &pid_tgid);
     if (!fd)
@@ -187,20 +182,8 @@ int exit_close(struct syscall_exit *ctx) {
         return 0;
     u32 tgid = (u32)(pid_tgid >> 32);
     struct capture_key key = {.tgid = tgid, .fd = copy};
-    bpf_map_delete_elem(&ACTIVE_CAPTURE, &key);
-    decrement_tgid(tgid);
-    emit(ctx, copy, 3, ctx->ret);
-    return 0;
-}
-
-SEC("tracepoint/sched/sched_process_exit")
-int process_exit(void *ctx) {
-    u64 pid_tgid = bpf_get_current_pid_tgid();
-    u32 pid = (u32)pid_tgid;
-    u32 tgid = (u32)(pid_tgid >> 32);
-    if (pid == tgid && bpf_map_lookup_elem(&ACTIVE_TGID, &tgid)) {
-        bpf_map_delete_elem(&ACTIVE_TGID, &tgid);
-        emit(ctx, -1, 4, 0);
+    if (bpf_map_delete_elem(&ACTIVE_CAPTURE, &key) == 0) {
+        emit(ctx, copy, 3, ctx->ret);
     }
     return 0;
 }

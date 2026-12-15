@@ -281,7 +281,6 @@ struct CaptureKey {
 #[derive(Default)]
 pub struct V4l2SessionMachine {
     active: BTreeMap<CaptureKey, CameraSession>,
-    last_timestamp_monotonic_ns: u64,
 }
 
 impl V4l2SessionMachine {
@@ -300,15 +299,14 @@ impl V4l2SessionMachine {
         event: &DirectCaptureEvent,
     ) -> Result<CaptureTransition, EventValidationError> {
         event.validate()?;
-        if event.timestamp_monotonic_ns < self.last_timestamp_monotonic_ns {
-            return Ok(CaptureTransition::None);
-        }
-        self.last_timestamp_monotonic_ns = event.timestamp_monotonic_ns;
         let key = CaptureKey::from(event);
+        // Separate CPU buffers can deliver different streams out of order.
         match event.operation {
             DirectCaptureOperation::StreamStarted | DirectCaptureOperation::CaptureRead => {
                 if let Some(session) = self.active.get_mut(&key) {
-                    session.last_observed_at_monotonic_ns = event.timestamp_monotonic_ns;
+                    session.last_observed_at_monotonic_ns = session
+                        .last_observed_at_monotonic_ns
+                        .max(event.timestamp_monotonic_ns);
                     return Ok(CaptureTransition::None);
                 }
                 let session = session_from_event(event)?;
@@ -316,9 +314,15 @@ impl V4l2SessionMachine {
                 Ok(CaptureTransition::Started(session))
             }
             DirectCaptureOperation::StreamStopped | DirectCaptureOperation::DeviceClosed => {
+                if self.active.get(&key).is_some_and(|session| {
+                    session.last_observed_at_monotonic_ns > event.timestamp_monotonic_ns
+                }) {
+                    return Ok(CaptureTransition::None);
+                }
                 Ok(self.end_one(&key, CameraSessionState::Stopped))
             }
             DirectCaptureOperation::ProcessExited => Ok(self.end_matching(
+                event.timestamp_monotonic_ns,
                 |candidate| {
                     candidate.thread_group_id == event.thread_group_id
                         && candidate.process_start_time_ticks == event.process_start_time_ticks
@@ -326,6 +330,7 @@ impl V4l2SessionMachine {
                 CameraSessionState::Stopped,
             )),
             DirectCaptureOperation::DeviceRemoved => Ok(self.end_matching(
+                event.timestamp_monotonic_ns,
                 |candidate| {
                     candidate.major == event.device.major && candidate.minor == event.device.minor
                 },
@@ -360,14 +365,17 @@ impl V4l2SessionMachine {
 
     fn end_matching(
         &mut self,
+        timestamp: u64,
         predicate: impl Fn(&CaptureKey) -> bool,
         state: CameraSessionState,
     ) -> CaptureTransition {
         let keys: Vec<_> = self
             .active
-            .keys()
-            .filter(|key| predicate(key))
-            .cloned()
+            .iter()
+            .filter(|(key, session)| {
+                predicate(key) && session.last_observed_at_monotonic_ns <= timestamp
+            })
+            .map(|(key, _)| key.clone())
             .collect();
         let ended = keys
             .into_iter()
@@ -404,7 +412,8 @@ fn session_from_event(event: &DirectCaptureEvent) -> Result<CameraSession, Event
         id: SessionId::new(session_text)
             .map_err(|_| EventValidationError::InvalidProcessIdentity)?,
         application: ApplicationIdentity {
-            pid: Some(event.process_id),
+            // A capture worker can exit while its process still owns the camera.
+            pid: Some(event.thread_group_id),
             app_id: None,
             display_name: String::from("Unknown application"),
             binary: None,
@@ -454,6 +463,19 @@ mod tests {
     }
 
     #[test]
+    fn replay_after_loss_accepts_streams_started_before_the_last_event() {
+        let mut machine = V4l2SessionMachine::new();
+        machine
+            .apply(&event(DirectCaptureOperation::StreamStarted, 100))
+            .unwrap();
+        let _ = machine.backend_lost();
+        machine
+            .apply(&event(DirectCaptureOperation::StreamStarted, 10))
+            .unwrap();
+        assert_eq!(machine.active_session_count(), 1);
+    }
+
+    #[test]
     fn open_only_and_failed_stream_start_never_activate() {
         let mut machine = V4l2SessionMachine::new();
         let mut opened = event(DirectCaptureOperation::DeviceOpened, 1);
@@ -481,6 +503,14 @@ mod tests {
             );
         }
         assert_eq!(machine.active_session_count(), 0);
+    }
+
+    #[test]
+    fn resolves_the_owning_process_when_a_worker_starts_capture() {
+        let mut start = event(DirectCaptureOperation::StreamStarted, 1);
+        start.process_id = start.thread_group_id + 1;
+        let session = super::session_from_event(&start).unwrap();
+        assert_eq!(session.application.pid, Some(start.thread_group_id));
     }
 
     #[test]
@@ -550,6 +580,33 @@ mod tests {
             }
             assert_eq!(machine.active_session_count(), 0);
         }
+    }
+
+    #[test]
+    fn delayed_stop_only_affects_its_own_stream() {
+        let mut machine = V4l2SessionMachine::new();
+        let mut second = event(DirectCaptureOperation::StreamStarted, 30);
+        second.file_descriptor += 1;
+        second.device.minor += 1;
+        machine.apply(&second).unwrap();
+        machine
+            .apply(&event(DirectCaptureOperation::StreamStarted, 10))
+            .unwrap();
+        assert_eq!(machine.active_session_count(), 2);
+        machine
+            .apply(&event(DirectCaptureOperation::StreamStopped, 20))
+            .unwrap();
+        assert_eq!(machine.active_session_count(), 1);
+        machine
+            .apply(&event(DirectCaptureOperation::ProcessExited, 25))
+            .unwrap();
+        second.operation = DirectCaptureOperation::DeviceClosed;
+        second.timestamp_monotonic_ns = 29;
+        assert_eq!(machine.apply(&second).unwrap(), CaptureTransition::None);
+        assert_eq!(machine.active_session_count(), 1);
+        second.timestamp_monotonic_ns = 31;
+        machine.apply(&second).unwrap();
+        assert_eq!(machine.active_session_count(), 0);
     }
 
     #[test]
