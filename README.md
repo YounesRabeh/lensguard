@@ -14,7 +14,6 @@
 
   <p align="center">
     <a href="#features">Features</a> •
-    <a href="#screenshots">Screenshots</a> •
     <a href="#quick-start">Quick Start</a> •
     <a href="#development">Development</a> •
     <a href="#guides">Guides</a>
