@@ -187,8 +187,20 @@ restores the packaged extension.
 
 Run `make install-local` as your desktop user. It builds and installs the full `lensguard` package
 using your distro's package manager. Fedora uses RPM, Debian and Ubuntu use DEB, and Arch Linux
-uses a pacman package. Build tools for that distro and sudo access are required. If the service-only
-package is installed, switch to the full package through your package manager first.
+uses a pacman package. The installer asks which package database owns the base system files,
+so compatible derivatives need no separate distribution entry. You need the native build tools, sudo,
+systemd and a [supported GNOME Shell version](../extension/metadata.json). OSTree deployments
+and distributions outside these package families are unsupported.
+
+Run the same command to update or reinstall a build. The installer reads the project version from
+`Cargo.toml`, compares the built package with the installed version, and verifies the result.
+For locally built RPMs, the installer
+allows an unsigned package for this transaction only. Repository signature checks stay enabled.
+If you have the service-only package, switch to the full package through your package manager first.
+
+After installation, the command prints the installed package version, checks the system extension
+files and camera observer, and reports what GNOME Shell currently sees. If you rebuilt the
+extension at the same version, sign out and back in to test the new code in your desktop session.
 
 If you used the old per-user development installer, remove its copy once before installing the
 native package. From the repository root, run the previous ownership-aware uninstaller:

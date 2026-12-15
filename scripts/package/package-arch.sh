@@ -53,11 +53,11 @@ install -m 0644 -- "$repo_root/packaging/arch/lensguard.install" \
 
 (
     cd "$work_dir"
-    makepkg --noconfirm --cleanbuild --nodeps
+    PKGDEST="$PWD" makepkg --noconfirm --cleanbuild --nodeps
 )
 mkdir -p -- "$output_dir"
 mapfile -t packages < <(find "$work_dir" -maxdepth 1 -type f \
-    -name "lensguard-$version-*-$architecture.pkg.tar.*")
+    -name "lensguard-$version-*-$architecture.pkg.tar.*" ! -name '*.sig')
 [[ ${#packages[@]} -eq 1 ]] || {
     printf 'package-arch.sh: expected one package, found %s\n' "${#packages[@]}" >&2
     exit 1
@@ -88,10 +88,10 @@ install -m 0644 -- "$repo_root/packaging/arch/lensguard.install" \
     "$service_work/lensguard-service.install"
 (
     cd "$service_work"
-    makepkg --noconfirm --cleanbuild --nodeps
+    PKGDEST="$PWD" makepkg --noconfirm --cleanbuild --nodeps
 )
 mapfile -t service_packages < <(find "$service_work" -maxdepth 1 -type f \
-    -name "lensguard-service-$version-*-$architecture.pkg.tar.*")
+    -name "lensguard-service-$version-*-$architecture.pkg.tar.*" ! -name '*.sig')
 [[ ${#service_packages[@]} -eq 1 ]] || {
     printf 'package-arch.sh: expected one service package, found %s\n' \
         "${#service_packages[@]}" >&2

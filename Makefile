@@ -12,6 +12,7 @@ lint:
 	@if command -v shellcheck >/dev/null 2>&1; then find scripts tests/manual -type f -name '*.sh' -print0 | xargs -0 shellcheck; else echo "shellcheck not installed; skipping optional shell lint"; fi
 
 test:
+	./scripts/test/test-install-local.sh
 	cargo test --workspace --locked
 	./scripts/test/test-extension-dbus.sh
 

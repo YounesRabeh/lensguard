@@ -5,7 +5,7 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf '%s\n' 'Usage: make install-local' \
-        'Build and install the full LensGuard package for Fedora, Debian/Ubuntu, or Arch.'
+        'Build and install the full LensGuard package on DNF, Debian or Arch family systems.'
     exit 0
 fi
 
@@ -14,26 +14,20 @@ if (($# > 0 || EUID == 0)); then
     exit 1
 fi
 
-# shellcheck disable=SC1091 # Distribution metadata is supplied by the host.
-source /etc/os-release
-case "${ID:-}" in
-    fedora) package_type=rpm ;;
-    debian|ubuntu) package_type=deb ;;
-    arch) package_type=arch ;;
-    *)
-        case " ${ID_LIKE:-} " in
-            *" fedora "*) package_type=rpm ;;
-            *" debian "*|*" ubuntu "*) package_type=deb ;;
-            *" arch "*) package_type=arch ;;
-            *)
-                printf 'Native package installation is unsupported on %s.\n' "${PRETTY_NAME:-this distribution}" >&2
-                exit 1
-                ;;
-        esac
-        ;;
-esac
+# shellcheck source=scripts/install/native-package.sh
+source "$repo_root/scripts/install/native-package.sh"
+if [[ -f /run/ostree-booted ]]; then
+    printf '%s\n' 'This installer requires a writable system package database. OSTree deployments are unsupported.' >&2
+    exit 1
+fi
 
-uuid=lensguard@younesrabeh.github.io
+if ! package_type=$(native_package_type); then
+    printf '%s\n' 'Cannot identify a supported package manager that owns the base system.' >&2
+    exit 1
+fi
+check_package_tools "$package_type"
+
+uuid=$(jq -er '.uuid' "$repo_root/extension/metadata.json")
 config_home=${XDG_CONFIG_HOME:-$HOME/.config}
 data_home=${XDG_DATA_HOME:-$HOME/.local/share}
 for override in \
@@ -47,37 +41,45 @@ for override in \
 done
 
 version=$("$repo_root/scripts/util/project-version.sh")
+printf 'Building LensGuard %s (%s)\n' "$version" "$package_type"
 output_dir=$(mktemp -d --tmpdir lensguard-native-install.XXXXXX)
 trap 'rm -rf -- "$output_dir"' EXIT
 chmod 0755 "$output_dir"
 "$repo_root/scripts/package/package-$package_type.sh" "$output_dir"
 
-shopt -s nullglob
-case $package_type in
-    rpm) packages=("$output_dir"/lensguard-"$version"-*."$(uname -m)".rpm) ;;
-    deb) packages=("$output_dir"/lensguard_"${version}"_*.deb) ;;
-    arch)
-        mapfile -d '' -t packages < <(find "$output_dir" -maxdepth 1 -type f \
-            -name "lensguard-$version-*-$(uname -m).pkg.tar*" ! -name '*.sig' -print0)
-        ;;
-esac
+install_native_package "$package_type" "$output_dir" "$version"
 
-if ((${#packages[@]} != 1)); then
-    printf 'Expected one full LensGuard %s package, found %s.\n' "$package_type" "${#packages[@]}" >&2
+extension_dir=/usr/share/gnome-shell/extensions/$uuid
+if [[ ! -s $extension_dir/extension.js || ! -s $extension_dir/schemas/gschemas.compiled ]] ||
+    ! jq -e --arg version "$version" '."version-name" == $version' \
+        "$extension_dir/metadata.json" >/dev/null; then
+    printf 'Could not verify the installed LensGuard %s extension in %s.\n' \
+        "$version" "$extension_dir" >&2
     exit 1
 fi
+printf 'Verified extension: %s (%s)\n' "$version" "$extension_dir"
 
-case $package_type in
-    rpm)
-        if [[ $(rpm -q --qf '%{VERSION}' lensguard 2>/dev/null || true) == "$version" ]]; then
-            sudo rpm -U --replacepkgs "${packages[0]}"
-        else
-            sudo dnf install "${packages[0]}"
-        fi
-        ;;
-    deb) sudo apt-get install --reinstall "${packages[0]}" ;;
-    arch) sudo pacman -U "${packages[0]}" ;;
-esac
+observer_unit=lensguard-v4l2-observer.service
+observer_state=$(systemctl is-active "$observer_unit" 2>/dev/null || true)
+if [[ $observer_state == active ]]; then
+    printf 'Camera observer: active\n'
+else
+    printf 'Camera observer: %s. Check with: systemctl status %s\n' \
+        "${observer_state:-status unavailable}" "$observer_unit" >&2
+fi
 
-printf '%s\n' 'Log out and back in to load the system-installed extension.' \
-    "Enable it with: gnome-extensions enable $uuid"
+if shell_info=$(LC_ALL=C gnome-extensions info "$uuid" 2>/dev/null); then
+    shell_path=$(awk '/^[[:space:]]*Path: / {sub(/^[[:space:]]*Path: /, ""); print; exit}' <<<"$shell_info")
+    shell_version=$(awk '/^[[:space:]]*Version: / {print $2; exit}' <<<"$shell_info")
+    shell_state=$(awk '/^[[:space:]]*State: / {print $2; exit}' <<<"$shell_info")
+    printf 'GNOME Shell reports: %s (%s, %s)\n' \
+        "${shell_path:-unknown path}" "${shell_version:-unknown version}" "${shell_state:-unknown state}"
+    if [[ $shell_path != "$extension_dir" || $shell_version != "$version" || $shell_state == ERROR ]]; then
+        printf '%s\n' 'Log out and back in so GNOME Shell can load the installed extension.'
+    else
+        printf '%s\n' 'If this rebuild changed the extension code, log out and back in to load it.'
+    fi
+else
+    printf '%s\n' 'GNOME Shell has not reported the extension. Sign in again to load the system copy.'
+fi
+printf 'If LensGuard is disabled after signing in, run: gnome-extensions enable %s\n' "$uuid"
