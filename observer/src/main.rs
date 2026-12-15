@@ -1,3 +1,4 @@
+mod access;
 mod bpf;
 mod identity;
 mod ipc;
@@ -121,6 +122,10 @@ async fn set_availability(shared: &SharedStatus, availability: ObserverAvailabil
     let mut active = shared.active.write().await;
     if !availability.is_available() {
         active.clear();
+        for user in shared.diagnostics.write().await.values_mut() {
+            user.unknown.clear();
+            user.counters.unknown_camera_activity = false;
+        }
     }
     let mut status = shared.availability.write().await;
     *status = (availability, bounded_detail.clone());
@@ -267,6 +272,13 @@ async fn start_stream(
         }
         Err(error) => return Err(error.into()),
     };
+    // The fd can be closed or reused during procfs and sysfs lookups.
+    if attached
+        .current_start(raw)?
+        .is_none_or(|current| current.timestamp_ns != raw.timestamp_ns)
+    {
+        return Ok(());
+    }
     // A delayed close can arrive after this descriptor has been reused.
     if let Some(previous) = candidates.get(&key) {
         if previous.start.timestamp_ns >= raw.timestamp_ns {
@@ -303,7 +315,7 @@ async fn start_stream(
         candidates.insert(key, candidate);
     } else {
         attached.discard(raw);
-        increment_suppression(shared, raw.user_id, CaptureOwner::Unknown).await;
+        record_suppression(shared, raw.user_id, CaptureOwner::Unknown, None).await;
     }
     Ok(())
 }
@@ -351,11 +363,9 @@ async fn remove_missing_devices(
     let removed = candidates
         .iter()
         .filter(|(_, candidate)| {
-            candidate
-                .device
-                .udev_syspath
-                .as_deref()
-                .is_some_and(|path| !Path::new(path).exists())
+            let device = &candidate.device;
+            matches!(std::fs::metadata(format!("/sys/dev/char/{}:{}", device.major, device.minor)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         })
         .map(|(key, _)| *key)
         .collect::<Vec<_>>();
@@ -380,9 +390,19 @@ fn build_candidate(
     policy: &TrustedBrokerPolicy,
     process: ProcessFd,
 ) -> Option<Candidate> {
-    let process_start_time_ticks = identity::process_start_time_ticks(raw.thread_group_id).ok()?;
+    let snapshot =
+        || identity::process_identity(raw.thread_group_id, raw.user_id, raw.file_descriptor);
+    let before = snapshot()?;
     let device = identity::physical_camera(raw.thread_group_id, raw.file_descriptor).ok()?;
-    let owner = policy.classify_process(raw.thread_group_id);
+    let owner = if before.executable.is_some() {
+        policy.classify_process(raw.thread_group_id)
+    } else {
+        CaptureOwner::Unknown
+    };
+    if snapshot()? != before {
+        return None;
+    }
+    let process_start_time_ticks = before.ticks;
     Some(Candidate {
         process,
         start: raw,
@@ -400,8 +420,13 @@ async fn publish_candidate(
     timestamp_monotonic_ns: u64,
     result: i64,
 ) {
+    let key = CandidateKey {
+        user_id,
+        thread_group_id: candidate.start.thread_group_id,
+        file_descriptor: candidate.start.file_descriptor,
+    };
     if candidate.owner != CaptureOwner::Direct {
-        increment_suppression(shared, user_id, candidate.owner).await;
+        record_suppression(shared, user_id, candidate.owner, Some((key, operation))).await;
         return;
     }
     let file_descriptor = if operation == DirectCaptureOperation::ProcessExited {
@@ -423,11 +448,6 @@ async fn publish_candidate(
         owner: CaptureOwner::Direct,
     };
     if event.validate().is_ok() {
-        let key = CandidateKey {
-            user_id,
-            thread_group_id: candidate.start.thread_group_id,
-            file_descriptor: candidate.start.file_descriptor,
-        };
         let mut active = shared.active.write().await;
         if operation == DirectCaptureOperation::StreamStarted {
             active.insert(key, event.clone());
@@ -443,16 +463,30 @@ async fn publish_candidate(
     }
 }
 
-async fn increment_suppression(shared: &SharedStatus, user_id: u32, owner: CaptureOwner) {
+async fn record_suppression(
+    shared: &SharedStatus,
+    user_id: u32,
+    owner: CaptureOwner,
+    change: Option<(CandidateKey, DirectCaptureOperation)>,
+) {
     let mut all = shared.diagnostics.write().await;
     let diagnostics = {
-        let diagnostics = all.entry(user_id).or_default();
+        let user = all.entry(user_id).or_default();
+        let diagnostics = &mut user.counters;
         match owner {
             CaptureOwner::BrokerOwned => {
                 diagnostics.suppressed_broker_events =
                     diagnostics.suppressed_broker_events.saturating_add(1);
             }
             CaptureOwner::Unknown | CaptureOwner::Direct => {
+                if let Some((key, operation)) = change {
+                    if operation == DirectCaptureOperation::StreamStarted {
+                        user.unknown.insert(key);
+                    } else {
+                        user.unknown.remove(&key);
+                    }
+                    diagnostics.unknown_camera_activity = !user.unknown.is_empty();
+                }
                 diagnostics.suppressed_unknown_events =
                     diagnostics.suppressed_unknown_events.saturating_add(1);
             }
@@ -579,6 +613,42 @@ mod recovery_tests {
         assert_eq!(shared.subscribe(1).await.0.len(), 3);
         set_availability(&shared, ObserverAvailability::BackendLost, "lost").await;
         assert_eq!(shared.subscribe(1).await.0.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn unknown_warning_tracks_only_current_streams_for_this_user() {
+        let shared = status();
+        let key = CandidateKey {
+            user_id: 1,
+            thread_group_id: 42,
+            file_descriptor: 3,
+        };
+        let second = CandidateKey {
+            file_descriptor: 4,
+            ..key
+        };
+        for (stream, op, expected) in [
+            (key, DirectCaptureOperation::StreamStarted, true),
+            (key, DirectCaptureOperation::StreamStarted, true),
+            (second, DirectCaptureOperation::StreamStarted, true),
+            (key, DirectCaptureOperation::StreamStopped, true),
+            (second, DirectCaptureOperation::ProcessExited, false),
+        ] {
+            record_suppression(&shared, 1, CaptureOwner::Unknown, Some((stream, op))).await;
+            assert_eq!(
+                shared.diagnostics.read().await[&1]
+                    .counters
+                    .unknown_camera_activity,
+                expected
+            );
+            assert!(
+                matches!(shared.subscribe(2).await.0[1],ObserverMessage::Diagnostics{diagnostics} if !diagnostics.unknown_camera_activity)
+            );
+        }
+        record_suppression(&shared, 1, CaptureOwner::Unknown, None).await;
+        let counters = shared.diagnostics.read().await[&1].counters;
+        assert!(!counters.unknown_camera_activity);
+        assert!(counters.suppressed_unknown_events > 0);
     }
 
     #[tokio::test]

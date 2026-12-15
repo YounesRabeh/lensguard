@@ -48,6 +48,13 @@ rg -Fq 'Exec="/usr/libexec/lensguard/camera-monitor" --log-level info run' "$act
 rg -Fq 'SystemdService=camera-monitor.service' "$activation"
 rg -Fxq 'enable lensguard-v4l2-observer.service' "$observer_preset"
 
+for service in "$unit" "$observer_unit"; do
+    rg -Fxq 'PrivateDevices=yes' "$service"
+    rg -Fxq 'RestrictAddressFamilies=AF_UNIX' "$service"
+    rg -Fxq 'NoNewPrivileges=yes' "$service"
+done
+rg -Fxq 'DevicePolicy=closed' "$observer_unit"
+
 if find "$extension" -type f | rg -q \
     '/(tests?|fixtures|mocks?)/|mockDataProvider|gnomeSmoke|gnomeScreenshot'; then
     printf '%s\n' 'staged extension contains development-only files' >&2

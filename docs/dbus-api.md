@@ -28,6 +28,8 @@ device ID, camera display name, monotonic start timestamp in nanoseconds, and PI
 - `SuppressedBrokerEvents` and `SuppressedUnknownEvents` (`t`)
 - `Version` (`s`)
 
+`UnknownCameraActivity` is true while at least one tracked stream has an unknown owner.
+The suppression counters are cumulative and do not keep the warning visible.
 Suppression properties are aggregate and non-identifying. Unknown activity never appears in
 `GetActiveSessions`, never creates a session label, and never sets `Active`.
 

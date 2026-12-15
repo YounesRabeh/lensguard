@@ -67,10 +67,7 @@ impl CameraMonitorInterface {
 
     #[zbus(property)]
     fn unknown_camera_activity(&self) -> bool {
-        self.state
-            .suppression_diagnostics()
-            .suppressed_unknown_events
-            > 0
+        self.state.suppression_diagnostics().unknown_camera_activity
     }
 
     #[zbus(property)]

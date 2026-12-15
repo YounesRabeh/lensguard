@@ -1,5 +1,5 @@
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -8,10 +8,11 @@ use camera_core::{
     MAX_OBSERVER_MESSAGE_SIZE, OBSERVER_SCHEMA_VERSION, ObserverAvailability,
     ObserverClientMessage, ObserverMessage, SuppressionDiagnostics,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, Semaphore, broadcast, watch};
 
 #[derive(Clone, Debug)]
 pub struct RoutedMessage {
@@ -19,29 +20,88 @@ pub struct RoutedMessage {
     pub message: ObserverMessage,
 }
 
+#[derive(Default)]
+pub struct UserDiagnostics {
+    pub counters: SuppressionDiagnostics,
+    pub unknown: std::collections::BTreeSet<super::CandidateKey>,
+}
+
 pub struct SharedStatus {
     pub active: RwLock<BTreeMap<super::CandidateKey, camera_core::DirectCaptureEvent>>,
     pub availability: RwLock<(ObserverAvailability, String)>,
     pub messages: broadcast::Sender<RoutedMessage>,
-    pub diagnostics: RwLock<BTreeMap<u32, SuppressionDiagnostics>>,
+    pub diagnostics: RwLock<BTreeMap<u32, UserDiagnostics>>,
 }
 
-pub async fn serve(listener: UnixListener, shared: std::sync::Arc<SharedStatus>) -> io::Result<()> {
+const MAX_CLIENTS: usize = 32;
+const MAX_PER_USER: usize = 2;
+
+#[derive(Default)]
+struct Admission(BTreeMap<u32, watch::Sender<()>>);
+
+impl Admission {
+    fn revoke_missing(&mut self, users: &BTreeSet<u32>) {
+        self.0.retain(|uid, _| *uid == 0 || users.contains(uid));
+    }
+
+    fn admit(&mut self, uid: u32, users: &BTreeSet<u32>) -> Option<watch::Receiver<()>> {
+        if uid != 0 && !users.contains(&uid) {
+            return None;
+        }
+        let grant = self.0.entry(uid).or_insert_with(|| watch::channel(()).0);
+        (grant.receiver_count() < MAX_PER_USER).then(|| grant.subscribe())
+    }
+}
+
+pub async fn serve(listener: UnixListener, shared: Arc<SharedStatus>) -> io::Result<()> {
+    let permits = Arc::new(Semaphore::new(MAX_CLIENTS));
+    let mut admission = Admission::default();
+    let path = Path::new(super::SOCKET_PATH);
+    let mut users = super::access::users()?;
+    super::access::apply(path, &users)?;
+    let mut refresh = tokio::time::interval(Duration::from_secs(2));
     loop {
-        let (stream, _) = listener.accept().await?;
-        let shared = std::sync::Arc::clone(&shared);
+        let (stream, _) = tokio::select! {
+            result = listener.accept() => result?,
+            _ = refresh.tick() => {
+                let current = super::access::users()?;
+                if current != users {
+                    super::access::apply(path,&current)?;
+                    admission.revoke_missing(&current);
+                    users = current;
+                }
+                continue;
+            }
+        };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            continue;
+        };
+        let Ok((user_id, process_id)) = authorize(&stream) else {
+            continue;
+        };
+        let Some(mut grant) = admission.admit(user_id, &users) else {
+            continue;
+        };
+        let Ok(peer) = super::process_fd(process_id) else {
+            continue;
+        };
+        let shared = Arc::clone(&shared);
         tokio::spawn(async move {
-            if let Err(error) = serve_client(stream, shared).await {
-                tracing::debug!(%error, "observer IPC client disconnected");
+            let _permit = permit;
+            tokio::select! {
+                _ = grant.changed() => {},
+                _ = peer.readable() => {},
+                result = serve_client(stream, shared, user_id, process_id) => {
+                    if let Err(error) = result {
+                        tracing::debug!(%error, "observer IPC client disconnected");
+                    }
+                }
             }
         });
     }
 }
 
-async fn serve_client(
-    mut stream: UnixStream,
-    shared: std::sync::Arc<SharedStatus>,
-) -> io::Result<()> {
+fn authorize(stream: &UnixStream) -> io::Result<(u32, u32)> {
     let credentials = stream.peer_cred()?;
     let user_id = credentials.uid();
     let process_id = credentials.pid().ok_or_else(|| {
@@ -52,14 +112,26 @@ async fn serve_client(
     })?;
     let process_id = u32::try_from(process_id)
         .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "IPC peer PID is invalid"))?;
-    if !is_authorized_daemon(process_id) {
+    if !is_authorized_daemon(process_id, user_id) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "IPC peer is not the installed LensGuard user daemon",
         ));
     }
+    Ok((user_id, process_id))
+}
+
+async fn serve_client(
+    mut stream: UnixStream,
+    shared: Arc<SharedStatus>,
+    user_id: u32,
+    process_id: u32,
+) -> io::Result<()> {
     let hello: ObserverClientMessage =
         timeout(Duration::from_secs(2), read_message(&mut stream)).await??;
+    if !is_authorized_daemon(process_id, user_id) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     if !matches!(
         hello,
         ObserverClientMessage::Hello { schema_version: OBSERVER_SCHEMA_VERSION, ref service_version }
@@ -130,11 +202,14 @@ pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
         std::fs::create_dir_all(parent)?;
     }
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
 
-fn is_authorized_daemon(process_id: u32) -> bool {
+fn is_authorized_daemon(process_id: u32, user_id: u32) -> bool {
+    if !super::identity::matches_uid(process_id, user_id) {
+        return false;
+    }
     let Ok(executable) = std::fs::read_link(format!("/proc/{process_id}/exe")) else {
         return false;
     };
@@ -142,12 +217,8 @@ fn is_authorized_daemon(process_id: u32) -> bool {
         Path::new("/usr/lib/lensguard/camera-monitor"),
         Path::new("/usr/libexec/lensguard/camera-monitor"),
     ];
-    if !allowed.contains(&executable.as_path()) {
-        return false;
-    }
-    std::fs::metadata(&executable).is_ok_and(|metadata| {
-        metadata.is_file() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0
-    })
+    allowed.contains(&executable.as_path())
+        && super::identity::matches_installed(process_id, &executable)
 }
 
 async fn read_message<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
@@ -202,7 +273,10 @@ impl SharedStatus {
                 detail: status.1.clone(),
             },
             ObserverMessage::Diagnostics {
-                diagnostics: diagnostics.get(&user_id).copied().unwrap_or_default(),
+                diagnostics: diagnostics
+                    .get(&user_id)
+                    .map(|d| d.counters)
+                    .unwrap_or_default(),
             },
         ];
         {
@@ -224,6 +298,31 @@ impl SharedStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_bounds_connections_per_user_and_revokes_on_logout() {
+        let mut admission = Admission::default();
+        let users = BTreeSet::from([11, 12]);
+        assert!(admission.admit(13, &users).is_none());
+        let first = admission.admit(11, &users).unwrap();
+        let second = admission.admit(11, &users).unwrap();
+        assert!(admission.admit(11, &users).is_none());
+        let other = admission.admit(12, &users).unwrap();
+        drop(second);
+        assert!(admission.admit(11, &users).is_some());
+        admission.revoke_missing(&BTreeSet::from([12]));
+        assert!(first.has_changed().is_err());
+        assert!(other.has_changed().is_ok());
+    }
+
+    #[tokio::test]
+    async fn untrusted_executable_is_denied_before_hello() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        assert_eq!(
+            authorize(&server).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
     #[tokio::test]
     async fn idle_peer_disconnect_ends_subscription() {
         let (mut server, client) = UnixStream::pair().unwrap();

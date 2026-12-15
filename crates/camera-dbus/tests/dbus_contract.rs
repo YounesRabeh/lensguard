@@ -359,6 +359,7 @@ async fn unknown_suppression_is_diagnostic_only() {
             SuppressionDiagnostics {
                 suppressed_broker_events: 3,
                 suppressed_unknown_events: 1,
+                unknown_camera_activity: true,
             },
         ))
         .await
@@ -368,6 +369,30 @@ async fn unknown_suppression_is_diagnostic_only() {
             .get_property::<bool>("UnknownCameraActivity")
             .await
             .unwrap()
+    );
+    service
+        .apply_event(MonitorEvent::SuppressionDiagnosticsChanged(
+            SuppressionDiagnostics {
+                suppressed_broker_events: 3,
+                suppressed_unknown_events: 2,
+                unknown_camera_activity: false,
+            },
+        ))
+        .await
+        .unwrap();
+    let updated = proxy(&client_connection).await;
+    assert!(
+        !updated
+            .get_property::<bool>("UnknownCameraActivity")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        updated
+            .get_property::<u64>("SuppressedUnknownEvents")
+            .await
+            .unwrap(),
+        2
     );
     assert!(!client.get_property::<bool>("Active").await.unwrap());
     assert_eq!(

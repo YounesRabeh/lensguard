@@ -7,9 +7,21 @@ use crate::{
     ApplicationIdentity, CameraDevice, CameraSession, CameraSessionState, DeviceId, SessionId,
 };
 
-pub const OBSERVER_SCHEMA_VERSION: u16 = 1;
+pub const OBSERVER_SCHEMA_VERSION: u16 = 3;
 pub const MAX_OBSERVER_MESSAGE_SIZE: usize = 16 * 1024;
 const MAX_IDENTITY_FIELD_BYTES: usize = 512;
+
+/// Field 22 in Linux proc stat. The process name can contain spaces or parentheses.
+#[must_use]
+pub fn start_ticks(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+        .filter(|ticks| *ticks > 0)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,14 +57,6 @@ pub enum DirectCaptureOperation {
 pub struct PhysicalCameraId {
     pub major: u32,
     pub minor: u32,
-    pub udev_syspath: Option<String>,
-    pub media_device: Option<String>,
-    pub serial: Option<String>,
-    pub hardware_path: Option<String>,
-    pub vendor_id: Option<String>,
-    pub product_id: Option<String>,
-    pub bus_info: Option<String>,
-    pub driver: Option<String>,
     pub display_name: Option<String>,
 }
 
@@ -113,6 +117,7 @@ impl ObserverAvailability {
 pub struct SuppressionDiagnostics {
     pub suppressed_broker_events: u64,
     pub suppressed_unknown_events: u64,
+    pub unknown_camera_activity: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -226,10 +231,9 @@ impl DirectCaptureEvent {
         }
         if self
             .device
-            .text_fields()
-            .into_iter()
-            .flatten()
-            .any(|field| field.len() > MAX_IDENTITY_FIELD_BYTES)
+            .display_name
+            .as_ref()
+            .is_some_and(|field| field.len() > MAX_IDENTITY_FIELD_BYTES)
         {
             return Err(EventValidationError::IdentityFieldTooLong);
         }
@@ -238,20 +242,6 @@ impl DirectCaptureEvent {
 }
 
 impl PhysicalCameraId {
-    fn text_fields(&self) -> [Option<&str>; 9] {
-        [
-            self.udev_syspath.as_deref(),
-            self.media_device.as_deref(),
-            self.serial.as_deref(),
-            self.hardware_path.as_deref(),
-            self.vendor_id.as_deref(),
-            self.product_id.as_deref(),
-            self.bus_info.as_deref(),
-            self.driver.as_deref(),
-            self.display_name.as_deref(),
-        ]
-    }
-
     #[must_use]
     pub fn stable_node_id(&self) -> String {
         format!("v4l2-{}:{}", self.major, self.minor)
@@ -426,7 +416,7 @@ fn session_from_event(event: &DirectCaptureEvent) -> Result<CameraSession, Event
                 .display_name
                 .clone()
                 .unwrap_or_else(|| String::from("Unknown camera")),
-            node_name: event.device.udev_syspath.clone(),
+            node_name: None,
         },
         process_start_time_ticks: event.process_start_time_ticks,
         thread_group_id: event.thread_group_id,
@@ -453,7 +443,6 @@ mod tests {
                 major: 81,
                 minor: 0,
                 display_name: Some(String::from("Test Camera")),
-                ..PhysicalCameraId::default()
             },
             operation,
             result: 0,
@@ -640,7 +629,7 @@ mod tests {
         );
 
         let mut oversized = event(DirectCaptureOperation::StreamStarted, 1);
-        oversized.device.serial = Some("x".repeat(MAX_IDENTITY_FIELD_BYTES + 1));
+        oversized.device.display_name = Some("x".repeat(MAX_IDENTITY_FIELD_BYTES + 1));
         assert_eq!(
             oversized.validate(),
             Err(EventValidationError::IdentityFieldTooLong)

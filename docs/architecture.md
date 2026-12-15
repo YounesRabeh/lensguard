@@ -49,9 +49,12 @@ still need testing on the target kernel.
 
 Before IPC, the observer classifies each confirmed candidate as `Direct`, `BrokerOwned`, or
 `Unknown`. The versioned package policy identifies trusted broker executable paths. A matching
-broker is accepted only when the executable is root-owned and not group- or world-writable. A
-lookalike name at another path, an inaccessible process, a missing policy, or an unresolved device
-becomes `Unknown`.
+broker must match the installed file by device and inode. The file must be owned by root
+and deny group and public writes. The observer checks the UID, process start time, executable
+and descriptor identity around device lookup. The daemon checks the process lifetime again
+before and after resolving an app label. A
+lookalike name or unreadable executable produces an unknown owner. Unverified devices only
+increment a diagnostic counter. A missing broker policy disables monitoring.
 
 Only `Direct` events cross IPC as session-capable messages. Broker and unknown observations update
 per-user aggregate counters without PID, path, application, device, or history. The daemon repeats
@@ -63,7 +66,12 @@ Messages use a four-byte big-endian length followed by strict JSON. Both peers n
 and workspace versions; frames over 16 KiB, unknown fields or variants, bad versions, invalid
 results, invalid confidence, and oversized identity fields are rejected. The system observer
 authenticates the peer PID and installed daemon executable and routes capture only to the matching
-UID.
+UID. The root-owned socket starts private. Every two seconds the observer checks the
+root-owned user records in `/run/systemd/users` and refreshes the socket ACL when the set
+changes. Removal of a record also ends existing connections for that UID. A lingering
+logind user can retain a record after logout. Socket access alone grants no metadata.
+The observer verifies the installed daemon's device, inode, ownership and permissions
+before and after the handshake. It admits up to two clients per UID and 32 in total.
 
 Sessions are keyed by TGID, procfs start time, file descriptor, device major/minor, and capture
 lifetime. This protects against PID and FD reuse. Duplicate starts are idempotent; unknown or
@@ -73,7 +81,10 @@ state before unavailability is published.
 
 ## Privilege boundary
 
-The system service is separately built and packaged. Its systemd unit limits capabilities,
+The system service uses `CAP_BPF` and `CAP_PERFMON` for kernel observation.
+It retains `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to inspect other users' process
+and descriptor metadata. These are powerful privileges. The unit blocks the ptrace and
+process_vm_readv/writev system calls and grants no ambient capabilities. Its systemd unit limits capabilities,
 address families, namespaces, writable paths, and syscall families. BPF links and reader tasks are
 owned by the observer process and detach on normal shutdown or process death. The user daemon and
 extension never load BPF, open camera devices, elevate privileges, or communicate around this

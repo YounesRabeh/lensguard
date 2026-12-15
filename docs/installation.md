@@ -220,6 +220,7 @@ trusted-broker policy. Per-user Store extension files are never modified by nati
 
 ## Requirements
 
+- systemd-logind user records and POSIX access ACLs on `/run` for the observer socket
 - Linux with `pidfd_open`, eBPF tracepoints, perf events and kernel BTF at
   `/sys/kernel/btf/vmlinux` for [CO-RE](architecture.md#kernel-compatibility)
 - systemd system and user managers

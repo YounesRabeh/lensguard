@@ -23,7 +23,19 @@ systemctl --user restart camera-monitor.service
 `not-installed` usually means the Unix socket is absent. `missing-capability` means the system
 service could not load or attach BPF. `unsupported-kernel` means a required tracepoint or kernel
 facility is absent. `blocked-by-policy` covers a missing/malformed broker policy or a kernel
-security denial. `version-mismatch` requires upgrading the extension and native service together.
+security denial. For socket permission errors, check that systemd-logind has a user record
+for your UID and that `/run` supports POSIX ACLs. Keep the socket permissions managed by
+the observer.
+
+The observer and user daemon must use the same private protocol. If they report a version
+mismatch after updating the native package, close camera apps and reload both services.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart lensguard-v4l2-observer.service
+systemctl --user daemon-reload
+systemctl --user restart camera-monitor.service
+```
 
 Inspect logs with:
 

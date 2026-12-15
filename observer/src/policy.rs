@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use camera_core::CaptureOwner;
@@ -59,11 +58,9 @@ impl TrustedBrokerPolicy {
         let Ok(executable) = fs::read_link(format!("/proc/{process_id}/exe")) else {
             return CaptureOwner::Unknown;
         };
-        self.classify_executable(&executable)
-    }
-
-    fn classify_executable(&self, executable: &Path) -> CaptureOwner {
-        self.classify_executable_with(executable, is_package_owned)
+        self.classify_executable_with(&executable, |path| {
+            super::identity::matches_installed(process_id, path)
+        })
     }
 
     fn classify_executable_with(
@@ -103,12 +100,6 @@ impl TrustedBrokerPolicy {
     }
 }
 
-fn is_package_owned(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| {
-        metadata.is_file() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -140,11 +131,15 @@ mod tests {
             CaptureOwner::BrokerOwned
         );
         assert_eq!(
-            policy.classify_executable(Path::new("/tmp/sh")),
+            policy.classify_executable_with(Path::new("/bin/sh"), |_| false),
             CaptureOwner::Unknown
         );
         assert_eq!(
-            policy.classify_executable(Path::new("/opt/direct-camera")),
+            policy.classify_executable_with(Path::new("/tmp/sh"), |_| true),
+            CaptureOwner::Unknown
+        );
+        assert_eq!(
+            policy.classify_executable_with(Path::new("/opt/direct-camera"), |_| false),
             CaptureOwner::Direct
         );
     }

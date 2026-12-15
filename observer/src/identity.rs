@@ -13,25 +13,57 @@ pub enum IdentityError {
     NotV4l2,
 }
 
-pub fn process_start_time_ticks(process_id: u32) -> Result<u64, IdentityError> {
-    let stat = fs::read_to_string(format!("/proc/{process_id}/stat"))
-        .map_err(|_| IdentityError::Missing)?;
-    let fields = stat
-        .rsplit_once(')')
-        .ok_or(IdentityError::Missing)?
-        .1
-        .split_whitespace()
-        .collect::<Vec<_>>();
-    fields
-        .get(19)
-        .and_then(|value| value.parse().ok())
-        .filter(|value| *value > 0)
-        .ok_or(IdentityError::Missing)
+pub fn matches_installed(pid: u32, installed: &Path) -> bool {
+    let Ok(actual) = fs::metadata(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    fs::metadata(installed).is_ok_and(|expected| same_trusted_file(&actual, &expected))
+}
+
+fn same_trusted_file(actual: &fs::Metadata, expected: &fs::Metadata) -> bool {
+    actual.is_file()
+        && actual.uid() == 0
+        && actual.mode() & 0o022 == 0
+        && actual.dev() == expected.dev()
+        && actual.ino() == expected.ino()
+}
+
+#[derive(PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub ticks: u64,
+    pub executable: Option<(u64, u64)>,
+    descriptor: (u64, u64, u64),
+}
+
+pub fn matches_uid(pid: u32, uid: u32) -> bool {
+    let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse::<u32>().ok())
+        == Some(uid)
+}
+
+pub fn process_identity(pid: u32, uid: u32, fd: i32) -> Option<ProcessIdentity> {
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    if !matches_uid(pid, uid) {
+        return None;
+    }
+    let ticks = camera_core::v4l2::start_ticks(&fs::read_to_string(dir.join("stat")).ok()?)?;
+    let exe = fs::metadata(dir.join("exe")).ok();
+    let device = fs::metadata(dir.join(format!("fd/{fd}"))).ok()?;
+    Some(ProcessIdentity {
+        ticks,
+        executable: exe.map(|value| (value.dev(), value.ino())),
+        descriptor: (device.dev(), device.ino(), device.rdev()),
+    })
 }
 
 pub fn physical_camera(process_id: u32, fd: i32) -> Result<PhysicalCameraId, IdentityError> {
     let fd_path = PathBuf::from(format!("/proc/{process_id}/fd/{fd}"));
-    let node = fs::read_link(&fd_path).map_err(|_| IdentityError::Missing)?;
     let metadata = fs::metadata(&fd_path).map_err(|_| IdentityError::Missing)?;
     if !metadata.file_type().is_char_device() {
         return Err(IdentityError::NotV4l2);
@@ -50,37 +82,11 @@ pub fn physical_camera(process_id: u32, fd: i32) -> Result<PhysicalCameraId, Ide
         return Err(IdentityError::NotV4l2);
     }
 
-    let device_path = fs::canonicalize(sys_char.join("device")).ok();
     let class_path = PathBuf::from("/sys/class/video4linux").join(devname);
     Ok(PhysicalCameraId {
         major,
         minor,
-        udev_syspath: device_path.as_ref().map(|path| path.display().to_string()),
-        media_device: None,
-        serial: find_parent_value(device_path.as_deref(), "serial"),
-        hardware_path: device_path.as_ref().map(|path| path.display().to_string()),
-        vendor_id: find_parent_value(device_path.as_deref(), "idVendor"),
-        product_id: find_parent_value(device_path.as_deref(), "idProduct"),
-        bus_info: node.to_str().map(str::to_owned),
-        driver: find_driver(device_path.as_deref()),
         display_name: read_trimmed(&class_path.join("name")),
-    })
-}
-
-fn find_parent_value(start: Option<&Path>, name: &str) -> Option<String> {
-    start?
-        .ancestors()
-        .take(10)
-        .find_map(|path| read_trimmed(&path.join(name)))
-}
-
-fn find_driver(start: Option<&Path>) -> Option<String> {
-    start?.ancestors().take(10).find_map(|path| {
-        fs::read_link(path.join("driver")).ok().and_then(|driver| {
-            driver
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
     })
 }
 
@@ -104,6 +110,33 @@ fn linux_minor(device: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{linux_major, linux_minor};
+
+    #[test]
+    fn identity_checks_owner_and_open_descriptor() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let pid = std::process::id();
+        let uid = std::fs::metadata("/proc/self").unwrap().uid();
+        let device = std::fs::File::open("/dev/null").unwrap();
+        let fd = device.as_raw_fd();
+        let first = super::process_identity(pid, uid, fd).unwrap();
+        assert!(super::process_identity(pid, uid.wrapping_add(1), fd).is_none());
+        let other = std::fs::File::open("/dev/zero").unwrap();
+        assert!(first != super::process_identity(pid, uid, other.as_raw_fd()).unwrap());
+        assert!(first == super::process_identity(pid, uid, fd).unwrap());
+    }
+
+    #[test]
+    fn different_executable_is_rejected() {
+        let expected = std::fs::metadata("/usr/bin/true").unwrap();
+        let other = std::fs::metadata("/proc/self/exe").unwrap();
+        assert!(!super::same_trusted_file(&other, &expected));
+        assert_eq!(
+            super::same_trusted_file(&expected, &expected),
+            super::MetadataExt::uid(&expected) == 0
+                && super::MetadataExt::mode(&expected) & 0o022 == 0
+        );
+    }
 
     #[test]
     fn linux_device_number_round_trip_known_values() {

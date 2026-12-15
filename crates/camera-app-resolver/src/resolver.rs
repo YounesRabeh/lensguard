@@ -92,6 +92,27 @@ impl ApplicationResolver {
         resolved
     }
 
+    /// Recheck the process lifetime around lookup. A PID alone is not a cache key for live capture.
+    #[must_use]
+    pub fn resolve_capture(
+        &self,
+        request: &ResolutionRequest,
+        expected_ticks: u64,
+    ) -> ApplicationIdentity {
+        let process = request.pid.and_then(|pid| {
+            let ticks = || {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                camera_core::v4l2::start_ticks(&stat)
+            };
+            if ticks()? != expected_ticks {
+                return None;
+            }
+            let process = self.process_source.read_process(pid).ok()?;
+            (ticks()? == expected_ticks).then_some(process)
+        });
+        self.resolve_uncached(request, process.as_ref())
+    }
+
     /// Invalidates one exact input key.
     pub fn invalidate(&mut self, request: &ResolutionRequest) -> bool {
         self.recency.retain(|key| key != request);
@@ -287,6 +308,30 @@ mod tests {
             executable_name: Some(String::from("example-camera")),
             flatpak_app_id: Some(String::from("org.example.Camera")),
         }])
+    }
+
+    #[test]
+    fn capture_lookup_rejects_recycled_pid_even_with_cached_name() {
+        let source = StubProcessSource::with_snapshot(ProcessSnapshot {
+            process_name: Some("Camera worker".into()),
+            ..Default::default()
+        });
+        let mut resolver =
+            ApplicationResolver::with_sources(source, DesktopEntryIndex::default(), 4).unwrap();
+        let mut req = request();
+        req.pid = Some(std::process::id());
+        let ticks =
+            camera_core::v4l2::start_ticks(&std::fs::read_to_string("/proc/self/stat").unwrap())
+                .unwrap();
+        assert_eq!(resolver.resolve(req.clone()).display_name, "Camera worker");
+        assert_eq!(
+            resolver.resolve_capture(&req, ticks + 1).display_name,
+            "Unknown application"
+        );
+        assert_eq!(
+            resolver.resolve_capture(&req, ticks).display_name,
+            "Camera worker"
+        );
     }
 
     #[test]

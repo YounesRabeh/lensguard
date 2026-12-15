@@ -14,11 +14,17 @@ pub const DEFAULT_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(1);
 /// Application-identity boundary used by the asynchronous event processor.
 pub trait IdentityResolver: Send + 'static {
     fn resolve(&mut self, request: ResolutionRequest) -> ApplicationIdentity;
+    fn resolve_capture(&mut self, request: ResolutionRequest, _ticks: u64) -> ApplicationIdentity {
+        self.resolve(request)
+    }
 }
 
 impl IdentityResolver for ApplicationResolver {
     fn resolve(&mut self, request: ResolutionRequest) -> ApplicationIdentity {
         ApplicationResolver::resolve(self, request)
+    }
+    fn resolve_capture(&mut self, request: ResolutionRequest, ticks: u64) -> ApplicationIdentity {
+        ApplicationResolver::resolve_capture(self, &request, ticks)
     }
 }
 
@@ -113,6 +119,7 @@ where
             let request = ResolutionRequest::from(&session.application);
             session.application = resolve_identity(
                 request,
+                session.process_start_time_ticks,
                 session.application,
                 resolver,
                 resolver_busy,
@@ -125,6 +132,7 @@ where
             let request = ResolutionRequest::from(&session.application);
             session.application = resolve_identity(
                 request,
+                session.process_start_time_ticks,
                 session.application,
                 resolver,
                 resolver_busy,
@@ -147,6 +155,7 @@ impl Drop for ResolverBusyGuard {
 
 async fn resolve_identity<R>(
     request: ResolutionRequest,
+    ticks: u64,
     fallback: ApplicationIdentity,
     resolver: Arc<Mutex<R>>,
     resolver_busy: Arc<AtomicBool>,
@@ -169,7 +178,7 @@ where
         let mut resolver = resolver
             .lock()
             .map_err(|_| ApplicationError::ResolverPoisoned)?;
-        Ok::<_, ApplicationError>(resolver.resolve(request))
+        Ok::<_, ApplicationError>(resolver.resolve_capture(request, ticks))
     });
 
     Ok(

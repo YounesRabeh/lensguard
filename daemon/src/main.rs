@@ -119,11 +119,17 @@ fn watch_v4l2() -> ExitCode {
 fn resolve_application(event: MonitorEvent, resolver: &mut ApplicationResolver) -> MonitorEvent {
     match event {
         MonitorEvent::SessionStarted(mut session) => {
-            session.application = resolver.resolve(ResolutionRequest::from(&session.application));
+            session.application = resolver.resolve_capture(
+                &ResolutionRequest::from(&session.application),
+                session.process_start_time_ticks,
+            );
             MonitorEvent::SessionStarted(session)
         }
         MonitorEvent::SessionUpdated(mut session) => {
-            session.application = resolver.resolve(ResolutionRequest::from(&session.application));
+            session.application = resolver.resolve_capture(
+                &ResolutionRequest::from(&session.application),
+                session.process_start_time_ticks,
+            );
             MonitorEvent::SessionUpdated(session)
         }
         other => other,

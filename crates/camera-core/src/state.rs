@@ -78,7 +78,13 @@ impl MonitorState {
                 availability,
                 detail,
             } => {
-                let changed = self.observer_availability != availability
+                let clear_unknown = !availability.is_available()
+                    && self.suppression_diagnostics.unknown_camera_activity;
+                if clear_unknown {
+                    self.suppression_diagnostics.unknown_camera_activity = false;
+                }
+                let changed = clear_unknown
+                    || self.observer_availability != availability
                     || self.observer_status_detail != detail;
                 self.observer_availability = availability;
                 self.observer_status_detail = detail;
@@ -415,6 +421,7 @@ mod tests {
         let diagnostics = SuppressionDiagnostics {
             suppressed_broker_events: 2,
             suppressed_unknown_events: 1,
+            unknown_camera_activity: false,
         };
         assert!(state.apply(MonitorEvent::SuppressionDiagnosticsChanged(diagnostics)));
         assert_eq!(state.suppression_diagnostics(), diagnostics);

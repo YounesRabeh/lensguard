@@ -59,6 +59,12 @@ if [[ ! -s $extension_dir/extension.js || ! -s $extension_dir/schemas/gschemas.c
 fi
 printf 'Verified extension: %s (%s)\n' "$version" "$extension_dir"
 
+# Keep an active daemon in sync with the packaged observer protocol.
+if systemctl --user is-active --quiet camera-monitor.service; then
+    systemctl --user daemon-reload
+    systemctl --user try-restart camera-monitor.service
+fi
+
 observer_unit=lensguard-v4l2-observer.service
 observer_state=$(systemctl is-active "$observer_unit" 2>/dev/null || true)
 if [[ $observer_state == active ]]; then

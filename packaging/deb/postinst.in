@@ -3,7 +3,11 @@ set -e
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
-    systemctl enable --now lensguard-v4l2-observer.service || true
+    if [ -n "${2:-}" ]; then
+        systemctl try-restart lensguard-v4l2-observer.service || true
+    else
+        systemctl enable --now lensguard-v4l2-observer.service || true
+    fi
 fi
 
 #DEBHELPER#
