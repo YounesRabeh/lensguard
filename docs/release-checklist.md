@@ -27,7 +27,6 @@ Target packages: Ubuntu 26.04, Fedora 44, Arch Linux; [supported GNOME Shell rel
 ## Install and upgrade
 
 - [ ] Standalone extension ZIP installs in the isolated GNOME smoke environment.
-- [ ] Fresh per-user install and cold D-Bus activation pass.
 - [ ] Every native package installs, cold-activates over D-Bus, and uninstalls cleanly.
 - [ ] Observer service, capabilities, socket authentication, and broker-policy modes are correct.
 - [ ] Upgrade from the previous stable package preserves preferences.

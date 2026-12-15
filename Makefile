@@ -1,4 +1,4 @@
-.PHONY: format format-check lint test check build sync-version license-audit package-rpm package-deb package-arch package-all package-release release-artifacts release-check release-package-check release-candidate smoke smoke-extension smoke-real-camera capture-extension-screenshots test-local-installation test-system-package install-local uninstall-local bootstrap clean
+.PHONY: format format-check lint test check build sync-version license-audit package-rpm package-deb package-arch package-all package-release release-artifacts release-check release-package-check release-candidate smoke smoke-extension smoke-real-camera capture-extension-screenshots test-system-package install-local bootstrap clean
 
 format:
 	cargo fmt --all
@@ -14,7 +14,6 @@ lint:
 test:
 	cargo test --workspace --locked
 	./scripts/test/test-extension-dbus.sh
-	./scripts/test/test-local-installation.sh
 
 build:
 	cargo build --workspace --locked
@@ -66,17 +65,11 @@ smoke-real-camera: build
 capture-extension-screenshots: build
 	./scripts/dev/capture-extension-screenshots.sh dist/lensguard@younesrabeh.github.io.shell-extension.zip
 
-test-local-installation: build
-	./scripts/test/test-local-installation.sh
-
 test-system-package:
 	./scripts/test/test-system-package.sh
 
 install-local:
 	./scripts/install/install-local.sh
-
-uninstall-local:
-	./scripts/install/uninstall-local.sh
 
 check: format-check lint test build test-system-package
 	./scripts/test/smoke-extension-archive.sh dist/lensguard@younesrabeh.github.io.shell-extension.zip

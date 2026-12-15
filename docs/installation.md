@@ -90,8 +90,8 @@ development requirements described in [development.md](development.md). A downlo
 artifact can be installed with the same `dnf install ./file.rpm`, `apt install ./file.deb`, or
 `pacman -U ./file.pkg.tar.zst` form without building it locally.
 
-Do not substitute `make install-local` for this step. That target installs only an unprivileged
-development copy under the current user's home directory and cannot install the V4L2 observer.
+`make install-local` is for testing the full native package from a checkout. Users pairing a
+GNOME Extensions download with the service should install `lensguard-service` as shown above.
 
 ### 2. Verify the observer
 
@@ -183,11 +183,22 @@ Do not also run `gnome-extensions install` in this setup: that creates a second 
 the same UUID. These files are owned by the combined package, so reinstalling `lensguard` later
 restores the packaged extension.
 
-## Developer-only user install
+## Install a build from your checkout
 
-`make install-local` installs only the unprivileged daemon and extension for development. It
-cannot install the observer and therefore correctly shows monitoring as unavailable unless a
-matching system `lensguard-service` is already installed.
+Run `make install-local` as your desktop user. It builds and installs the full `lensguard` package
+using your distro's package manager. Fedora uses RPM, Debian and Ubuntu use DEB, and Arch Linux
+uses a pacman package. Build tools for that distro and sudo access are required. If the service-only
+package is installed, switch to the full package through your package manager first.
+
+If you used the old per-user development installer, remove its copy once before installing the
+native package. From the repository root, run the previous ownership-aware uninstaller:
+
+```bash
+git show ef436e1806361abd03d5065e1d8b6ef4b68dde35:scripts/install/uninstall-local.sh | bash
+```
+
+If you installed a per-user extension from GNOME Extensions, remove it with
+`gnome-extensions uninstall lensguard@younesrabeh.github.io` before switching to the full package.
 
 ## Removal
 

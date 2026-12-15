@@ -3,12 +3,16 @@ set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 archive=${1:-$repo_root/dist/lensguard@younesrabeh.github.io.shell-extension.zip}
-daemon=${2:-$repo_root/target/debug/camera-monitor}
-log_file=$(mktemp --tmpdir lensguard-real-camera.XXXXXX.log)
-trap 'rm -f -- "$log_file"' EXIT
+daemon=/usr/libexec/lensguard/camera-monitor
+if [[ ! -x $daemon ]]; then
+    daemon=/usr/lib/lensguard/camera-monitor
+fi
+test_dir=$(mktemp -d --tmpdir lensguard-real-camera.XXXXXX)
+log_file=$test_dir/shell.log
+trap 'rm -rf -- "$test_dir"' EXIT
 
 if [[ ! -x $daemon ]]; then
-    printf '%s\n' "daemon executable not found: $daemon" >&2
+    printf '%s\n' 'Install the full native LensGuard package with make install-local first.' >&2
     exit 1
 fi
 
@@ -17,8 +21,28 @@ if [[ ! -s $archive ]]; then
     exit 1
 fi
 
+version=$("$repo_root/scripts/util/project-version.sh")
+if [[ $("$daemon" --version) != "camera-monitor $version" ]]; then
+    printf 'Install the native LensGuard %s package before testing this checkout.\n' "$version" >&2
+    exit 1
+fi
+
+# Keep the test daemon on a private bus without system D-Bus service activation.
+cat > "$test_dir/session.conf" <<'EOF'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
 # shellcheck disable=SC2016 # The inner bash process expands these expressions.
-dbus-run-session -- bash -c '
+dbus-run-session --config-file="$test_dir/session.conf" -- bash -c '
     set -euo pipefail
     daemon=$1
     archive=$2

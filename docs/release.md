@@ -8,7 +8,7 @@ LensGuard supports two release installation paths:
 - the full `lensguard` package containing the extension and service.
 
 The two native package variants conflict because they own the same daemon and activation files.
-The extension also reports a conflict when per-user and system copies of its UUID coexist.
+Use one copy of the extension so GNOME Shell loads the intended build.
 
 ## Supported environment
 
@@ -157,8 +157,8 @@ running daemon after upgrade. LensGuard settings are stored in the user's dconf 
 not owned or removed by the package. Log out and back in when GNOME Shell retains old extension
 code or metadata in memory.
 
-For a per-user development installation, run `make install-local` again. The installer replaces
-only its owned binaries and extension directory; GSettings values remain intact.
+To test a source build, run `make install-local` again to install the full native package for your
+test machine. GSettings values remain intact.
 
 ## Uninstall
 
@@ -169,7 +169,8 @@ sudo dnf remove lensguard
 ```
 
 Package-owned files are removed. User preferences may remain in dconf so reinstalling does not
-silently reset them. Remove a per-user development install with `make uninstall-local`.
+silently reset them. On Debian or Ubuntu use `sudo apt remove lensguard`, and on Arch use
+`sudo pacman -R lensguard`.
 
 Store-extension users should remove the service with `sudo dnf remove lensguard-service`; this
 does not remove or modify the GNOME Store extension.

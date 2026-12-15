@@ -8,7 +8,7 @@ internal helpers are easy to distinguish from commands intended for developers.
 | Directory | Purpose |
 | --- | --- |
 | `dev/` | Development bootstrap, GNOME smoke tests, and screenshot capture |
-| `install/` | Per-user source installation and removal |
+| `install/` | Build and install the native package for the test machine |
 | `package/` | Extension and native distribution package builders |
 | `release/` | Release assembly, validation, and dependency-license auditing |
 | `test/` | Repository, D-Bus, installer, and installed-package test harnesses |
@@ -21,7 +21,6 @@ make bootstrap
 make check
 make smoke
 make install-local
-make uninstall-local
 make package-deb
 make package-rpm
 make package-arch
@@ -37,7 +36,8 @@ packages in the digest-pinned Arch Linux CI image through Podman or Docker.
 
 `make smoke` builds the extension and checks the ZIP contents, metadata, JavaScript syntax, and
 GSettings schema without requiring a camera. On a GNOME session, `make smoke-extension` additionally
-runs the headless GNOME Shell UI smoke test; `make smoke-real-camera` exercises a live camera.
+runs the headless GNOME Shell UI smoke test with a fake service. After `make install-local`,
+`make smoke-real-camera` uses the installed package and a live camera.
 
 Scripts may still be run directly when debugging. Run them from any directory; each script resolves
 the repository root from its own location.
