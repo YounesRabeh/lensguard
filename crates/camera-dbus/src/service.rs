@@ -232,8 +232,7 @@ impl DbusService {
         Ok(interface.snapshot())
     }
 
-    /// Returns the owned D-Bus connection.
-    #[must_use]
+    /// Borrows the service's D-Bus connection.
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
