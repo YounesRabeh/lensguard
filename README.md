@@ -14,6 +14,7 @@
 
   <p align="center">
     <a href="#features">Features</a> •
+    <a href="#showcase">Showcase</a> •
     <a href="#quick-start">Quick Start</a> •
     <a href="#development">Development</a> •
     <a href="#guides">Guides</a>
@@ -33,6 +34,12 @@
 LensGuard can list simultaneous direct V4L2 captures on separate cameras. A V4L2 stream has one
 direct owner at a time. LensGuard monitors capture and does not share the camera between apps.
 See the [Linux V4L2 documentation](https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/open.html#shared-data-streams).
+
+## Showcase
+
+| Discord using a camera | Camera monitor service unavailable |
+| --- | --- |
+| ![LensGuard identifying Discord camera use](.github/assets/discord-example.png) | ![LensGuard showing a D-Bus service warning](.github/assets/dbus-error.png) |
 
 ## Quick start
 
