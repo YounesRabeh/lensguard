@@ -4,6 +4,6 @@
   "description": "See when an app is using a camera in the GNOME top bar. Hover over the icon to see the app and camera. LensGuard detects direct V4L2 camera use and requires the separately installed lensguard-service package.",
   "url": "https://github.com/YounesRabeh/lensguard",
   "shell-version": ["50", "51"],
-  "version-name": "2.1.0",
+  "version-name": "2.2.0",
   "settings-schema": "org.gnome.shell.extensions.lensguard"
 }

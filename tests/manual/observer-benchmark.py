@@ -28,21 +28,27 @@ def wait_for(name, expected):
 
 
 def measure_idle():
-    pid = output("systemctl", "show", UNIT, "-p", "MainPID", "--value")
-    if not pid.isdigit() or int(pid) == 0:
-        raise RuntimeError("Start the installed observer first")
-    proc = Path("/proc") / pid
+    services = {
+        "Observer": output("systemctl", "show", UNIT, "-p", "MainPID", "--value"),
+        "Daemon": output("systemctl", "--user", "show", "camera-monitor.service",
+                         "-p", "MainPID", "--value"),
+    }
+    if any(not pid.isdigit() or int(pid) == 0 for pid in services.values()):
+        raise RuntimeError("Start both installed services first")
 
-    def ticks():
-        fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    def ticks(pid):
+        fields = (Path("/proc") / pid / "stat").read_text().rsplit(")", 1)[1].split()
         return int(fields[11]) + int(fields[12])
 
+    before = {pid: ticks(pid) for pid in services.values()}
     start = time.monotonic()
-    before = ticks()
     time.sleep(5)
-    cpu = (ticks() - before) / os.sysconf("SC_CLK_TCK")
-    rss = int((proc / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-    print(f"Observer CPU {100 * cpu / (time.monotonic() - start):.2f}% of one core, RSS {rss / 2**20:.2f} MiB")
+    elapsed = time.monotonic() - start
+    for name, pid in services.items():
+        cpu = (ticks(pid) - before[pid]) / os.sysconf("SC_CLK_TCK")
+        pages = int((Path("/proc") / pid / "statm").read_text().split()[1])
+        rss = pages * os.sysconf("SC_PAGE_SIZE")
+        print(f"{name} CPU {100 * cpu / elapsed:.2f}% of one core, RSS {rss / 2**20:.2f} MiB")
 
 
 def close_load():
@@ -65,12 +71,14 @@ def capture(device, crash, restart):
         if restart:
             subprocess.run(["systemctl", "--user", "restart", "camera-monitor.service"], check=True)
             wait_for("Active", True)
+        stop = time.monotonic()
         if crash:
             child.kill()
         else:
             child.send_signal(2)
         child.wait(timeout=5)
         wait_for("Active", False)
+        print(f"Stop signal to D-Bus idle {(time.monotonic() - stop)*1000:.0f} ms")
     finally:
         if child.poll() is None:
             child.kill()

@@ -7,7 +7,7 @@ use crate::{
     ApplicationIdentity, CameraDevice, CameraSession, CameraSessionState, DeviceId, SessionId,
 };
 
-pub const OBSERVER_SCHEMA_VERSION: u16 = 3;
+pub const OBSERVER_SCHEMA_VERSION: u16 = 4;
 pub const MAX_OBSERVER_MESSAGE_SIZE: usize = 16 * 1024;
 const MAX_IDENTITY_FIELD_BYTES: usize = 512;
 
@@ -68,6 +68,8 @@ pub struct DirectCaptureEvent {
     pub process_id: u32,
     pub thread_group_id: u32,
     pub process_start_time_ticks: u64,
+    /// Nonzero for streams tracked by open file, where the descriptor is -1.
+    pub session_id: u64,
     pub file_descriptor: i32,
     pub device: PhysicalCameraId,
     pub operation: DirectCaptureOperation,
@@ -197,13 +199,15 @@ impl DirectCaptureEvent {
         if self.process_id == 0 || self.thread_group_id == 0 || self.process_start_time_ticks == 0 {
             return Err(EventValidationError::InvalidProcessIdentity);
         }
-        if self.file_descriptor < 0
-            && !matches!(
-                self.operation,
-                DirectCaptureOperation::ProcessExited
-                    | DirectCaptureOperation::DeviceRemoved
-                    | DirectCaptureOperation::BackendLost
-            )
+        if self.session_id != 0 && self.file_descriptor != -1
+            || self.session_id == 0
+                && self.file_descriptor < 0
+                && !matches!(
+                    self.operation,
+                    DirectCaptureOperation::ProcessExited
+                        | DirectCaptureOperation::DeviceRemoved
+                        | DirectCaptureOperation::BackendLost
+                )
         {
             return Err(EventValidationError::InvalidFileDescriptor);
         }
@@ -263,6 +267,7 @@ pub enum CaptureTransition {
 struct CaptureKey {
     thread_group_id: u32,
     process_start_time_ticks: u64,
+    session_id: u64,
     file_descriptor: i32,
     major: u32,
     minor: u32,
@@ -303,28 +308,30 @@ impl V4l2SessionMachine {
                 self.active.insert(key, session.clone());
                 Ok(CaptureTransition::Started(session))
             }
-            DirectCaptureOperation::StreamStopped | DirectCaptureOperation::DeviceClosed => {
+            DirectCaptureOperation::StreamStopped
+            | DirectCaptureOperation::DeviceClosed
+            | DirectCaptureOperation::DeviceRemoved => {
                 if self.active.get(&key).is_some_and(|session| {
                     session.last_observed_at_monotonic_ns > event.timestamp_monotonic_ns
                 }) {
                     return Ok(CaptureTransition::None);
                 }
-                Ok(self.end_one(&key, CameraSessionState::Stopped))
+                // Removal is per stream because another camera may reuse a device number.
+                let state = if event.operation == DirectCaptureOperation::DeviceRemoved {
+                    CameraSessionState::Interrupted
+                } else {
+                    CameraSessionState::Stopped
+                };
+                Ok(self.end_one(&key, state))
             }
             DirectCaptureOperation::ProcessExited => Ok(self.end_matching(
                 event.timestamp_monotonic_ns,
                 |candidate| {
-                    candidate.thread_group_id == event.thread_group_id
+                    candidate.session_id == 0
+                        && candidate.thread_group_id == event.thread_group_id
                         && candidate.process_start_time_ticks == event.process_start_time_ticks
                 },
                 CameraSessionState::Stopped,
-            )),
-            DirectCaptureOperation::DeviceRemoved => Ok(self.end_matching(
-                event.timestamp_monotonic_ns,
-                |candidate| {
-                    candidate.major == event.device.major && candidate.minor == event.device.minor
-                },
-                CameraSessionState::Interrupted,
             )),
             DirectCaptureOperation::BackendLost => Ok(self.backend_lost()),
             DirectCaptureOperation::DeviceOpened => Ok(CaptureTransition::None),
@@ -380,6 +387,7 @@ impl From<&DirectCaptureEvent> for CaptureKey {
         Self {
             thread_group_id: event.thread_group_id,
             process_start_time_ticks: event.process_start_time_ticks,
+            session_id: event.session_id,
             file_descriptor: event.file_descriptor,
             major: event.device.major,
             minor: event.device.minor,
@@ -388,15 +396,19 @@ impl From<&DirectCaptureEvent> for CaptureKey {
 }
 
 fn session_from_event(event: &DirectCaptureEvent) -> Result<CameraSession, EventValidationError> {
-    let session_text = format!(
-        "v4l2-{}-{}-{}-{}:{}-{}",
-        event.thread_group_id,
-        event.process_start_time_ticks,
-        event.file_descriptor,
-        event.device.major,
-        event.device.minor,
-        event.timestamp_monotonic_ns
-    );
+    let session_text = if event.session_id != 0 {
+        format!("v4l2-stream-{:x}", event.session_id)
+    } else {
+        format!(
+            "v4l2-{}-{}-{}-{}:{}-{}",
+            event.thread_group_id,
+            event.process_start_time_ticks,
+            event.file_descriptor,
+            event.device.major,
+            event.device.minor,
+            event.timestamp_monotonic_ns
+        )
+    };
     let device_text = event.device.stable_node_id();
     Ok(CameraSession {
         id: SessionId::new(session_text)
@@ -438,6 +450,7 @@ mod tests {
             process_id: 42,
             thread_group_id: 42,
             process_start_time_ticks: 100,
+            session_id: 0,
             file_descriptor: 3,
             device: PhysicalCameraId {
                 major: 81,
@@ -569,6 +582,38 @@ mod tests {
             }
             assert_eq!(machine.active_session_count(), 0);
         }
+    }
+
+    #[test]
+    fn independent_open_files_survive_process_exit() {
+        let mut machine = V4l2SessionMachine::new();
+        let mut stream = event(DirectCaptureOperation::StreamStarted, 10);
+        stream.session_id = 1;
+        assert!(stream.validate().is_err());
+        stream.file_descriptor = -1;
+        machine.apply(&stream).unwrap();
+        stream.session_id = 2;
+        machine.apply(&stream).unwrap();
+        machine
+            .apply(&event(DirectCaptureOperation::ProcessExited, 11))
+            .unwrap();
+        assert_eq!(machine.active_session_count(), 2);
+        stream.operation = DirectCaptureOperation::DeviceClosed;
+        stream.timestamp_monotonic_ns = 12;
+        machine.apply(&stream).unwrap();
+        assert_eq!(machine.active_session_count(), 1);
+    }
+
+    #[test]
+    fn delayed_removal_does_not_clear_a_replacement_device() {
+        let mut machine = V4l2SessionMachine::new();
+        machine
+            .apply(&event(DirectCaptureOperation::StreamStarted, 20))
+            .unwrap();
+        machine
+            .apply(&event(DirectCaptureOperation::DeviceRemoved, 10))
+            .unwrap();
+        assert_eq!(machine.active_session_count(), 1);
     }
 
     #[test]

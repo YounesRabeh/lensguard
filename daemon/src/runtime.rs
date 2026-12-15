@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::time::Duration;
 
 use camera_app_resolver::{ApplicationResolver, ResolverError};
@@ -13,7 +13,9 @@ use tokio::time::timeout;
 use tracing::{info, warn};
 
 use crate::application::{ApplicationError, run_application};
-use crate::backend::{ObserverBackendFactory, SupervisorExit, run_backend_supervisor};
+use crate::backend::{
+    BackendShutdown, ObserverBackendFactory, SupervisorExit, run_backend_supervisor,
+};
 use crate::backoff::BackoffPolicy;
 
 /// Capacity of each application-layer channel. Backpressure is deliberate and bounded.
@@ -59,7 +61,7 @@ pub async fn run_daemon() -> Result<(), RuntimeError> {
     let resolver = ApplicationResolver::new(RESOLVER_CACHE_CAPACITY)?;
     let (backend_tx, backend_rx) = mpsc::channel(APPLICATION_QUEUE_CAPACITY);
     let (publication_tx, publication_rx) = mpsc::channel(APPLICATION_QUEUE_CAPACITY);
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
 
     let backend_shutdown = Arc::clone(&shutdown);
     let mut backend_task = tokio::task::spawn_blocking(move || {
@@ -106,7 +108,7 @@ pub async fn run_daemon() -> Result<(), RuntimeError> {
         }
     };
 
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     let backend_outcome = match backend_result {
         Some(result) => result.map_err(RuntimeError::Task),
         None => await_task("backend", &mut backend_task).await,

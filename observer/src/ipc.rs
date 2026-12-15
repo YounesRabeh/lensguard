@@ -57,13 +57,13 @@ pub async fn serve(listener: UnixListener, shared: Arc<SharedStatus>) -> io::Res
     let permits = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut admission = Admission::default();
     let path = Path::new(super::SOCKET_PATH);
+    let mut refresh = super::watch::Directory::new("/run/systemd/users", Duration::from_secs(2));
     let mut users = super::access::users()?;
     super::access::apply(path, &users)?;
-    let mut refresh = tokio::time::interval(Duration::from_secs(2));
     loop {
         let (stream, _) = tokio::select! {
             result = listener.accept() => result?,
-            _ = refresh.tick() => {
+            () = refresh.changed() => {
                 let current = super::access::users()?;
                 if current != users {
                     super::access::apply(path,&current)?;

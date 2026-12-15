@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use camera_core::{
@@ -46,7 +47,7 @@ impl ObserverError {
 }
 
 pub struct ObserverEventSource {
-    stream: UnixStream,
+    stream: Arc<UnixStream>,
     frame: FrameReader,
     sessions: V4l2SessionMachine,
     pending: VecDeque<MonitorEvent>,
@@ -88,7 +89,7 @@ impl ObserverEventSource {
             return Err(ObserverError::InvalidHandshake);
         }
         Ok(Self {
-            stream,
+            stream: Arc::new(stream),
             frame: FrameReader::default(),
             sessions: V4l2SessionMachine::new(),
             pending: VecDeque::new(),
@@ -104,11 +105,22 @@ impl ObserverEventSource {
         &mut self,
         timeout: Duration,
     ) -> Result<Option<MonitorEvent>, ObserverError> {
+        self.receive(Some(timeout))
+    }
+
+    pub(crate) fn socket(&self) -> &Arc<UnixStream> {
+        &self.stream
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<MonitorEvent>, ObserverError> {
         if let Some(event) = self.pending.pop_front() {
             return Ok(Some(event));
         }
-        self.stream.set_read_timeout(Some(timeout))?;
-        let message = match self.frame.read(&mut self.stream) {
+        self.stream.set_read_timeout(timeout)?;
+        let message = match self.frame.read(&mut &*self.stream) {
             Ok(message) => message,
             Err(ObserverError::Io(error))
                 if matches!(
@@ -271,6 +283,7 @@ mod tests {
             process_id: 42,
             thread_group_id: 42,
             process_start_time_ticks: 10,
+            session_id: 0,
             file_descriptor: 3,
             device: PhysicalCameraId {
                 major: 81,

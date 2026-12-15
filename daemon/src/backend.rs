@@ -1,8 +1,7 @@
 use std::error::Error;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::Duration;
 
 use camera_core::MonitorEvent;
 use camera_core::ObserverAvailability;
@@ -12,33 +11,73 @@ use tracing::{debug, info, warn};
 use crate::backoff::BackoffPolicy;
 use crate::observer::{ObserverError, ObserverEventSource};
 
-const SOURCE_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Wakes a blocking observer read or a reconnect delay during shutdown.
+#[derive(Default)]
+pub struct BackendShutdown {
+    state: Mutex<ShutdownState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct ShutdownState {
+    requested: bool,
+    socket: Weak<UnixStream>,
+}
+
+impl BackendShutdown {
+    fn state(&self) -> std::sync::MutexGuard<'_, ShutdownState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn request(&self) {
+        let mut state = self.state();
+        state.requested = true;
+        if let Some(stream) = state.socket.upgrade() {
+            let _ = stream.shutdown(std::net::Shutdown::Read);
+        }
+        self.wake.notify_all();
+    }
+
+    fn register(&self, stream: &Arc<UnixStream>) {
+        self.state().socket = Arc::downgrade(stream);
+    }
+
+    fn wait(&self, delay: Duration) -> bool {
+        self.wake
+            .wait_timeout_while(self.state(), delay, |state| !state.requested)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .requested
+    }
+}
+
 const MAX_FAILURE_TEXT_CHARS: usize = 512;
 
-/// Pollable event source used by the blocking backend supervisor.
+/// Event source used by the blocking backend supervisor.
 pub trait BackendSource: Send {
     type Error: Error + Send + Sync + 'static;
 
-    /// Waits up to `timeout` for one event. `None` means that the timeout elapsed.
+    fn register_shutdown(&self, _shutdown: &BackendShutdown) {}
+
+    /// Wait for one message, which may produce no visible change.
     ///
     /// # Errors
     ///
     /// Returns the backend-specific observation failure.
-    fn next_event_timeout(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Option<MonitorEvent>, Self::Error>;
+    fn next_event(&mut self) -> Result<Option<MonitorEvent>, Self::Error>;
 }
 
 impl BackendSource for ObserverEventSource {
     type Error = ObserverError;
 
-    fn next_event_timeout(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Option<MonitorEvent>, Self::Error> {
-        ObserverEventSource::next_event_timeout(self, timeout)
+    fn next_event(&mut self) -> Result<Option<MonitorEvent>, Self::Error> {
+        self.receive(None)
+    }
+
+    fn register_shutdown(&self, shutdown: &BackendShutdown) {
+        shutdown.register(self.socket());
     }
 }
 
@@ -101,13 +140,13 @@ pub enum SupervisorExit {
     ConsumerClosed,
 }
 
-/// Connects, polls, and reconnects a backend until cancellation or downstream shutdown.
+/// Connects, receives events, and reconnects a backend until cancellation or downstream shutdown.
 ///
 /// This function is blocking and must run on a dedicated thread or `spawn_blocking` worker.
 pub fn run_backend_supervisor<F>(
     factory: &F,
     events: &mpsc::Sender<MonitorEvent>,
-    shutdown: &Arc<AtomicBool>,
+    shutdown: &BackendShutdown,
     backoff: BackoffPolicy,
 ) -> SupervisorExit
 where
@@ -115,12 +154,13 @@ where
 {
     let mut attempt = 0_u32;
     loop {
-        if shutdown.load(Ordering::Acquire) {
+        if shutdown.state().requested {
             return SupervisorExit::Shutdown;
         }
 
         let mut source = match factory.connect() {
             Ok(source) => {
+                source.register_shutdown(shutdown);
                 info!("V4L2 observer connected");
                 attempt = 0;
                 if let Some(event) = F::connected_event() {
@@ -139,7 +179,7 @@ where
                 }
                 let delay = backoff.delay(attempt);
                 attempt = attempt.saturating_add(1);
-                if wait_for_shutdown(shutdown, delay) {
+                if shutdown.wait(delay) {
                     return SupervisorExit::Shutdown;
                 }
                 continue;
@@ -147,16 +187,17 @@ where
         };
 
         loop {
-            if shutdown.load(Ordering::Acquire) {
+            if shutdown.state().requested {
                 return SupervisorExit::Shutdown;
             }
-            match source.next_event_timeout(SOURCE_POLL_INTERVAL) {
+            match source.next_event() {
                 Ok(Some(event)) => {
                     if !send(events, shutdown, event) {
                         return send_failure_exit(shutdown);
                     }
                 }
                 Ok(None) => {}
+                Err(_) if shutdown.state().requested => return SupervisorExit::Shutdown,
                 Err(error) => {
                     let error = bounded_failure_text(&error.to_string());
                     let reason = format!("V4L2 observer disconnected: {error}");
@@ -173,7 +214,7 @@ where
                     }
                     let delay = backoff.delay(attempt);
                     attempt = attempt.saturating_add(1);
-                    if wait_for_shutdown(shutdown, delay) {
+                    if shutdown.wait(delay) {
                         return SupervisorExit::Shutdown;
                     }
                     break;
@@ -183,8 +224,8 @@ where
     }
 }
 
-fn send_failure_exit(shutdown: &AtomicBool) -> SupervisorExit {
-    if shutdown.load(Ordering::Acquire) {
+fn send_failure_exit(shutdown: &BackendShutdown) -> SupervisorExit {
+    if shutdown.state().requested {
         SupervisorExit::Shutdown
     } else {
         SupervisorExit::ConsumerClosed
@@ -195,8 +236,12 @@ fn bounded_failure_text(value: &str) -> String {
     value.chars().take(MAX_FAILURE_TEXT_CHARS).collect()
 }
 
-fn send(events: &mpsc::Sender<MonitorEvent>, shutdown: &AtomicBool, event: MonitorEvent) -> bool {
-    if shutdown.load(Ordering::Acquire) {
+fn send(
+    events: &mpsc::Sender<MonitorEvent>,
+    shutdown: &BackendShutdown,
+    event: MonitorEvent,
+) -> bool {
+    if shutdown.state().requested {
         return false;
     }
     if events.blocking_send(event).is_err() {
@@ -206,21 +251,25 @@ fn send(events: &mpsc::Sender<MonitorEvent>, shutdown: &AtomicBool, event: Monit
     true
 }
 
-fn wait_for_shutdown(shutdown: &AtomicBool, duration: Duration) -> bool {
-    let deadline = Instant::now() + duration;
-    while !shutdown.load(Ordering::Acquire) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        thread::sleep(remaining.min(SHUTDOWN_POLL_INTERVAL));
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::{MAX_FAILURE_TEXT_CHARS, bounded_failure_text};
+
+    #[test]
+    fn cancellation_interrupts_idle_socket_and_backoff() {
+        use std::io::Read;
+        let (reader, _writer) = super::UnixStream::pair().unwrap();
+        let reader = super::Arc::new(reader);
+        reader
+            .set_read_timeout(Some(super::Duration::from_secs(2)))
+            .unwrap();
+        let shutdown = super::BackendShutdown::default();
+        shutdown.register(&reader);
+        let task = std::thread::spawn(move || (&*reader).read(&mut [0u8; 1]));
+        shutdown.request();
+        assert_eq!(task.join().unwrap().unwrap(), 0);
+        assert!(shutdown.wait(super::Duration::from_secs(1)));
+    }
 
     #[test]
     fn externally_supplied_failure_text_is_bounded_without_invalid_utf8() {

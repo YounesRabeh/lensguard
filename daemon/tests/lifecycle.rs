@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use camera_core::{
 use camera_dbus::{BUS_NAME, DbusService, INTERFACE_NAME, OBJECT_PATH, SessionDto};
 use camera_monitor::application::{IdentityResolver, run_application};
 use camera_monitor::backend::{
-    BackendFactory, BackendSource, SupervisorExit, run_backend_supervisor,
+    BackendFactory, BackendShutdown, BackendSource, SupervisorExit, run_backend_supervisor,
 };
 use camera_monitor::backoff::BackoffPolicy;
 use camera_monitor::runtime::{initializing_state, publish_events};
@@ -39,11 +39,8 @@ struct ChannelSource {
 impl BackendSource for ChannelSource {
     type Error = FakeError;
 
-    fn next_event_timeout(
-        &mut self,
-        duration: Duration,
-    ) -> Result<Option<MonitorEvent>, Self::Error> {
-        match self.events.recv_timeout(duration) {
+    fn next_event(&mut self) -> Result<Option<MonitorEvent>, Self::Error> {
+        match self.events.recv_timeout(Duration::from_millis(100)) {
             Ok(Ok(event)) => {
                 self.observed.fetch_add(1, Ordering::Release);
                 Ok(Some(event))
@@ -101,7 +98,7 @@ fn channel_factory(source_count: usize) -> FactoryFixture {
 fn spawn_supervisor(
     factory: Arc<ChannelFactory>,
     input: mpsc::Sender<MonitorEvent>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<BackendShutdown>,
     backoff: BackoffPolicy,
 ) -> JoinHandle<SupervisorExit> {
     tokio::task::spawn_blocking(move || {
@@ -311,7 +308,7 @@ async fn fake_backend_start_update_and_stop_reach_dbus() {
     let client = proxy(&client_connection).await;
     let (factory, senders, _) = channel_factory(1);
     let source = senders[0].clone();
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
     let supervisor = spawn_supervisor(
         factory,
         pipeline.input.clone(),
@@ -338,7 +335,7 @@ async fn fake_backend_start_update_and_stop_reach_dbus() {
         .send(Ok(MonitorEvent::SessionStopped(initial.id)))
         .unwrap();
     wait_property(&client, "Active", false).await;
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     assert_eq!(supervisor.await.unwrap(), SupervisorExit::Shutdown);
     stop_pipeline(pipeline).await;
 }
@@ -353,7 +350,7 @@ async fn backend_failure_clears_stale_sessions_and_updates_availability() {
     let client = proxy(&client_connection).await;
     let (factory, senders, _) = channel_factory(1);
     let source = senders[0].clone();
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
     let supervisor = spawn_supervisor(
         factory,
         pipeline.input.clone(),
@@ -372,7 +369,7 @@ async fn backend_failure_clears_stale_sessions_and_updates_availability() {
 
     let sessions: Vec<SessionDto> = client.call("GetActiveSessions", &()).await.unwrap();
     assert_eq!(sessions, []);
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     assert_eq!(supervisor.await.unwrap(), SupervisorExit::Shutdown);
     stop_pipeline(pipeline).await;
 }
@@ -388,7 +385,7 @@ async fn reconnect_snapshot_replaces_state_after_a_missed_remove() {
     let (factory, senders, _) = channel_factory(2);
     let first = senders[0].clone();
     let second = senders[1].clone();
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
     let supervisor = spawn_supervisor(
         factory,
         pipeline.input.clone(),
@@ -421,7 +418,7 @@ async fn reconnect_snapshot_replaces_state_after_a_missed_remove() {
     wait_property(&client, "Active", true).await;
     wait_session_ids(&client, &["second", "third"]).await;
 
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     assert_eq!(
         timeout(Duration::from_secs(1), supervisor)
             .await
@@ -466,7 +463,7 @@ async fn slow_resolver_does_not_block_bounded_backend_ingestion() {
     let source = senders[0].clone();
     let (input, incoming) = mpsc::channel(8);
     let (publication, mut published) = mpsc::channel(8);
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
     let supervisor = spawn_supervisor(
         factory,
         input,
@@ -495,7 +492,7 @@ async fn slow_resolver_does_not_block_bounded_backend_ingestion() {
     .await
     .expect("backend ingestion waited for the slow resolver");
 
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     assert_eq!(supervisor.await.unwrap(), SupervisorExit::Shutdown);
     let final_state = timeout(Duration::from_secs(2), application)
         .await
@@ -516,7 +513,7 @@ async fn slow_resolver_does_not_block_bounded_backend_ingestion() {
 async fn idle_backend_shutdown_completes_within_a_bounded_duration() {
     let (factory, _senders, _) = channel_factory(1);
     let (input, mut incoming) = mpsc::channel(2);
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(BackendShutdown::default());
     let supervisor = spawn_supervisor(
         factory,
         input,
@@ -532,7 +529,7 @@ async fn idle_backend_shutdown_completes_within_a_bounded_duration() {
     ));
 
     let started = Instant::now();
-    shutdown.store(true, Ordering::Release);
+    shutdown.request();
     let exit = timeout(Duration::from_secs(1), supervisor)
         .await
         .unwrap()

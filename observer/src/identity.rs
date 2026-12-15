@@ -32,7 +32,7 @@ fn same_trusted_file(actual: &fs::Metadata, expected: &fs::Metadata) -> bool {
 pub struct ProcessIdentity {
     pub ticks: u64,
     pub executable: Option<(u64, u64)>,
-    descriptor: (u64, u64, u64),
+    descriptor: Option<(u64, u64, u64)>,
 }
 
 pub fn matches_uid(pid: u32, uid: u32) -> bool {
@@ -54,40 +54,85 @@ pub fn process_identity(pid: u32, uid: u32, fd: i32) -> Option<ProcessIdentity> 
     }
     let ticks = camera_core::v4l2::start_ticks(&fs::read_to_string(dir.join("stat")).ok()?)?;
     let exe = fs::metadata(dir.join("exe")).ok();
-    let device = fs::metadata(dir.join(format!("fd/{fd}"))).ok()?;
+    let descriptor = if fd == -1 {
+        None
+    } else {
+        let device = fs::metadata(dir.join(format!("fd/{fd}"))).ok()?;
+        Some((device.dev(), device.ino(), device.rdev()))
+    };
     Some(ProcessIdentity {
         ticks,
         executable: exe.map(|value| (value.dev(), value.ino())),
-        descriptor: (device.dev(), device.ino(), device.rdev()),
+        descriptor,
     })
 }
 
-pub fn physical_camera(process_id: u32, fd: i32) -> Result<PhysicalCameraId, IdentityError> {
+pub fn physical_camera(raw: super::KernelEvent) -> Result<(PhysicalCameraId, u64), IdentityError> {
+    let (major, minor) = if raw.session_id == 0 {
+        descriptor_device(raw.thread_group_id, raw.file_descriptor)?
+    } else {
+        // Kernel dev_t has 20 minor bits, unlike the userspace stat encoding.
+        (raw.device >> 20, raw.device & 0x000f_ffff)
+    };
+    let sys_char = PathBuf::from(format!("/sys/dev/char/{major}:{minor}"));
+    let generation = fs::metadata(&sys_char)
+        .map_err(|_| IdentityError::Missing)?
+        .ino();
+    if !fs::read_link(sys_char.join("subsystem")).is_ok_and(|path| path.ends_with("video4linux")) {
+        return Err(IdentityError::NotV4l2);
+    }
+    let node = fs::canonicalize(&sys_char).map_err(|_| IdentityError::Missing)?;
+    if !node
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("video"))
+        || node.starts_with("/sys/devices/virtual/video4linux")
+        || fs::read_to_string(format!("/run/udev/data/c{major}:{minor}"))
+            .is_ok_and(|data| excluded_queue(&data))
+    {
+        return Err(IdentityError::NotV4l2);
+    }
+    let display_name = read_trimmed(&sys_char.join("name"));
+    if fs::metadata(&sys_char)
+        .map_err(|_| IdentityError::Missing)?
+        .ino()
+        != generation
+    {
+        return Err(IdentityError::Missing);
+    }
+    Ok((
+        PhysicalCameraId {
+            major,
+            minor,
+            display_name,
+        },
+        generation,
+    ))
+}
+
+fn excluded_queue(data: &str) -> bool {
+    data.lines()
+        .filter_map(|line| line.strip_prefix("E:ID_V4L_CAPABILITIES="))
+        .any(|caps| {
+            let has = |value| caps.split(':').any(|cap| cap == value);
+            has("video_m2m") || has("video_m2m_mplane") || (has("output") && !has("capture"))
+        })
+}
+
+pub fn removed(device: &PhysicalCameraId, generation: u64) -> bool {
+    match fs::metadata(format!("/sys/dev/char/{}:{}", device.major, device.minor)) {
+        Ok(meta) => meta.ino() != generation,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn descriptor_device(process_id: u32, fd: i32) -> Result<(u32, u32), IdentityError> {
     let fd_path = PathBuf::from(format!("/proc/{process_id}/fd/{fd}"));
     let metadata = fs::metadata(&fd_path).map_err(|_| IdentityError::Missing)?;
     if !metadata.file_type().is_char_device() {
         return Err(IdentityError::NotV4l2);
     }
-    let major = linux_major(metadata.rdev());
-    let minor = linux_minor(metadata.rdev());
-    let sys_char = PathBuf::from(format!("/sys/dev/char/{major}:{minor}"));
-    let uevent = fs::read_to_string(sys_char.join("uevent"))
-        .or_else(|_| fs::read_to_string(sys_char.join("device/uevent")))
-        .map_err(|_| IdentityError::NotV4l2)?;
-    let devname = uevent
-        .lines()
-        .find_map(|line| line.strip_prefix("DEVNAME="))
-        .ok_or(IdentityError::NotV4l2)?;
-    if !devname.starts_with("video") {
-        return Err(IdentityError::NotV4l2);
-    }
-
-    let class_path = PathBuf::from("/sys/class/video4linux").join(devname);
-    Ok(PhysicalCameraId {
-        major,
-        minor,
-        display_name: read_trimmed(&class_path.join("name")),
-    })
+    Ok((linux_major(metadata.rdev()), linux_minor(metadata.rdev())))
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -110,6 +155,21 @@ fn linux_minor(device: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{linux_major, linux_minor};
+
+    #[test]
+    fn exclude_known_non_camera_queues_only() {
+        for (caps, excluded) in [
+            (":capture:", false),
+            (":output:", true),
+            (":capture:video_m2m:", true),
+            ("", false),
+        ] {
+            assert_eq!(
+                super::excluded_queue(&format!("E:ID_V4L_CAPABILITIES={caps}")),
+                excluded
+            );
+        }
+    }
 
     #[test]
     fn identity_checks_owner_and_open_descriptor() {

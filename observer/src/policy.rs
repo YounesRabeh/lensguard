@@ -82,21 +82,7 @@ impl TrustedBrokerPolicy {
             }
         }
 
-        let resembles_broker = executable
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                self.brokers.iter().any(|broker| {
-                    broker.executable_paths.iter().any(|path| {
-                        path.file_name().and_then(|candidate| candidate.to_str()) == Some(name)
-                    })
-                })
-            });
-        if resembles_broker {
-            CaptureOwner::Unknown
-        } else {
-            CaptureOwner::Direct
-        }
+        CaptureOwner::Direct
     }
 }
 
@@ -136,7 +122,7 @@ mod tests {
         );
         assert_eq!(
             policy.classify_executable_with(Path::new("/tmp/sh"), |_| true),
-            CaptureOwner::Unknown
+            CaptureOwner::Direct
         );
         assert_eq!(
             policy.classify_executable_with(Path::new("/opt/direct-camera"), |_| false),

@@ -7,6 +7,7 @@ format-check:
 	cargo fmt --all --check
 
 lint:
+	"$${CLANG:-/usr/bin/clang}" @observer/bpf/compile_flags.txt -x c-header -fsyntax-only observer/bpf/common.h
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 	./scripts/test/check-extension.sh
 	@if command -v shellcheck >/dev/null 2>&1; then find scripts tests/manual -type f -name '*.sh' -print0 | xargs -0 shellcheck; else echo "shellcheck not installed; skipping optional shell lint"; fi

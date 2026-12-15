@@ -52,8 +52,9 @@ Do not run `camera-monitor` as root. Only the separately packaged observer is pr
   camera broker, GNOME owns that indication and LensGuard suppresses it.
 - Confirm it uses streaming I/O and successfully calls `VIDIOC_STREAMON`. Device opens, capability
   queries, failed stream starts, and V4L2 read-I/O do not activate this release.
-- Check `ObserverAvailability` and `UnknownCameraActivity`. An inaccessible executable, ambiguous
-  broker lookalike, device-resolution race, or policy failure is suppressed rather than guessed.
+- Check `ObserverAvailability` and `UnknownCameraActivity`. An unreadable executable or
+  failed identity check at a configured broker path can prevent attribution. An app with
+  the same filename at another path still counts as a direct app.
 - Sandboxed browsers may select different capture paths depending on portal and permission state.
 
 ## Unknown camera activity

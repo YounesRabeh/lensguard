@@ -1,7 +1,7 @@
 #[cfg(not(feature = "ring-buffer"))]
 use aya::maps::AsyncPerfEventArray;
 use aya::maps::{Array, HashMap, MapData};
-use aya::programs::TracePoint;
+use aya::programs::{KProbe, TracePoint};
 #[cfg(not(feature = "ring-buffer"))]
 use aya::util::online_cpus;
 use aya::{Btf, Ebpf, EbpfLoader, include_bytes_aligned};
@@ -24,6 +24,9 @@ pub struct KernelEvent {
     pub file_descriptor: i32,
     pub operation: KernelOperation,
     pub result: i64,
+    pub session_id: u64,
+    pub leader_start_ns: u64,
+    pub device: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +61,7 @@ pub enum BpfError {
 
 pub struct AttachedBpf {
     ebpf: Ebpf,
-    active: HashMap<MapData, [u32; 2], [u8; 40]>,
+    active: HashMap<MapData, [u32; 2], [u8; 64]>,
     losses: Array<MapData, u64>,
     last_loss: u64,
     lost: Arc<AtomicBool>,
@@ -73,12 +76,44 @@ impl Drop for AttachedBpf {
     }
 }
 
-const PROGRAM: &[u8] = include_bytes_aligned!(concat!(env!("OUT_DIR"), "/v4l2.bpf.o"));
+const PROGRAM: &[u8] = include_bytes_aligned!(concat!(env!("OUT_DIR"), "/syscall.bpf.o"));
+const TARGETED: &[u8] = include_bytes_aligned!(concat!(env!("OUT_DIR"), "/v4l2.bpf.o"));
 
-pub fn attach(sender: &mpsc::Sender<KernelEvent>) -> Result<AttachedBpf, BpfError> {
+pub fn attach(targeted: bool) -> Result<(AttachedBpf, mpsc::Receiver<KernelEvent>), BpfError> {
+    let (sender, receiver) = mpsc::channel(1024);
+    let mut attached = load(&sender, targeted)?;
+    if targeted {
+        for (name, symbols) in [
+            ("released", &["v4l2_release"][..]),
+            ("started", &["v4l_streamon"]),
+            ("stopped", &["v4l_streamoff"]),
+            ("queue_enter", &["v4l_streamoff", "v4l_streamon"]),
+        ] {
+            let program: &mut KProbe = attached
+                .ebpf
+                .program_mut(name)
+                .ok_or(BpfError::Missing(name))?
+                .try_into()?;
+            program.load()?;
+            for symbol in symbols {
+                program.attach(*symbol, 0)?;
+            }
+        }
+    } else {
+        for name in ["exit_ioctl", "exit_close", "enter_close", "enter_ioctl"] {
+            attach_tracepoint(&mut attached.ebpf, name, "syscalls", &format!("sys_{name}"))?;
+        }
+    }
+    Ok((attached, receiver))
+}
+
+fn load(sender: &mpsc::Sender<KernelEvent>, targeted: bool) -> Result<AttachedBpf, BpfError> {
     // Aya otherwise permits loading without relocations when BTF is missing.
     let btf = Btf::from_sys_fs().map_err(|error| BpfError::KernelBtf(error.to_string()))?;
-    let mut ebpf = EbpfLoader::new().btf(Some(&btf)).load(PROGRAM)?;
+    let mut ebpf =
+        EbpfLoader::new()
+            .btf(Some(&btf))
+            .load(if targeted { TARGETED } else { PROGRAM })?;
     let active = HashMap::try_from(
         ebpf.take_map("ACTIVE_CAPTURE")
             .ok_or(BpfError::Missing("ACTIVE_CAPTURE"))?,
@@ -154,14 +189,6 @@ pub fn attach(sender: &mpsc::Sender<KernelEvent>) -> Result<AttachedBpf, BpfErro
             }
         }));
     }
-    for (name, category, tracepoint) in [
-        ("exit_ioctl", "syscalls", "sys_exit_ioctl"),
-        ("exit_close", "syscalls", "sys_exit_close"),
-        ("enter_close", "syscalls", "sys_enter_close"),
-        ("enter_ioctl", "syscalls", "sys_enter_ioctl"),
-    ] {
-        attach_tracepoint(&mut attached.ebpf, name, category, tracepoint)?;
-    }
     Ok(attached)
 }
 
@@ -191,10 +218,7 @@ impl AttachedBpf {
     }
 
     pub fn current_start(&self, event: KernelEvent) -> Result<Option<KernelEvent>, BpfError> {
-        let key = [
-            event.thread_group_id,
-            u32::from_ne_bytes(event.file_descriptor.to_ne_bytes()),
-        ];
+        let key = event.map_key();
         match self.active.get(&key, 0) {
             Ok(payload) => parse_kernel_event(&payload)
                 .map(Some)
@@ -205,10 +229,7 @@ impl AttachedBpf {
     }
 
     pub fn discard(&mut self, event: KernelEvent) {
-        let key = [
-            event.thread_group_id,
-            u32::from_ne_bytes(event.file_descriptor.to_ne_bytes()),
-        ];
+        let key = event.map_key();
         if let Ok(payload) = self.active.get(&key, 0) {
             if parse_kernel_event(&payload)
                 .is_some_and(|start| start.timestamp_ns <= event.timestamp_ns)
@@ -235,8 +256,25 @@ fn attach_tracepoint(
     Ok(())
 }
 
+impl KernelEvent {
+    fn map_key(self) -> [u32; 2] {
+        if self.session_id == 0 {
+            [
+                self.thread_group_id,
+                u32::from_ne_bytes(self.file_descriptor.to_ne_bytes()),
+            ]
+        } else {
+            let bytes = self.session_id.to_ne_bytes();
+            [
+                u32::from_ne_bytes(bytes[..4].try_into().unwrap()),
+                u32::from_ne_bytes(bytes[4..].try_into().unwrap()),
+            ]
+        }
+    }
+}
+
 fn parse_kernel_event(payload: &[u8]) -> Option<KernelEvent> {
-    if payload.len() < 40 {
+    if payload.len() != 64 {
         return None;
     }
     let timestamp_ns = u64::from_ne_bytes(payload[0..8].try_into().ok()?);
@@ -249,7 +287,21 @@ fn parse_kernel_event(payload: &[u8]) -> Option<KernelEvent> {
         3 => KernelOperation::DeviceClosed,
         _ => return None,
     };
+    let session_id = u64::from_ne_bytes(payload[40..48].try_into().ok()?);
+    let device = u32::from_ne_bytes(payload[48..52].try_into().ok()?);
+    let queue = u32::from_ne_bytes(payload[52..56].try_into().ok()?);
+    if !(matches!(queue, 1 | 9) || queue == 0 && operation == KernelOperation::DeviceClosed) {
+        return None;
+    }
+    if (session_id == 0 && (file_descriptor < 0 || device != 0))
+        || (session_id != 0 && (file_descriptor != -1 || device == 0))
+    {
+        return None;
+    }
     Some(KernelEvent {
+        session_id,
+        device,
+        leader_start_ns: u64::from_ne_bytes(payload[56..64].try_into().ok()?),
         timestamp_ns,
         process_id: u32::try_from(pid_tgid & u64::from(u32::MAX)).ok()?,
         thread_group_id: u32::try_from(pid_tgid >> 32).ok()?,
@@ -279,23 +331,34 @@ mod tests {
     #[test]
     fn rejects_short_and_unknown_kernel_events() {
         assert!(parse_kernel_event(&[0; 39]).is_none());
-        let mut unknown = [0_u8; 40];
+        let mut unknown = [0_u8; 64];
         unknown[28..32].copy_from_slice(&99_u32.to_ne_bytes());
         assert!(parse_kernel_event(&unknown).is_none());
     }
 
     #[test]
     fn parses_metadata_without_payload_data() {
-        let mut raw = [0_u8; 40];
+        let mut raw = [0_u8; 64];
         raw[0..8].copy_from_slice(&42_u64.to_ne_bytes());
         raw[8..16].copy_from_slice(&((7_u64 << 32) | 9).to_ne_bytes());
         raw[16..24].copy_from_slice(&1000_u64.to_ne_bytes());
         raw[24..28].copy_from_slice(&3_i32.to_ne_bytes());
         raw[28..32].copy_from_slice(&1_u32.to_ne_bytes());
+        for queue in [0_u32, 2, 10, 13] {
+            raw[52..56].copy_from_slice(&queue.to_ne_bytes());
+            assert!(parse_kernel_event(&raw).is_none());
+        }
+        raw[52..56].copy_from_slice(&1_u32.to_ne_bytes());
         let event = parse_kernel_event(&raw).unwrap();
         assert_eq!(event.thread_group_id, 7);
         assert_eq!(event.process_id, 9);
         assert_eq!(event.operation, KernelOperation::StreamStarted);
+        assert_eq!(event.map_key(), [7, 3]);
+        raw[24..28].copy_from_slice(&(-1_i32).to_ne_bytes());
+        raw[40..48].copy_from_slice(&123_u64.to_ne_bytes());
+        raw[48..52].copy_from_slice(&(81_u32 << 20).to_ne_bytes());
+        raw[52..56].copy_from_slice(&9_u32.to_ne_bytes());
+        assert_eq!(parse_kernel_event(&raw).unwrap().session_id, 123);
     }
 }
 
@@ -315,15 +378,37 @@ mod portability {
             return;
         }
         let target = Btf::parse_file(path, aya::Endianness::default()).unwrap();
-        let original = Object::parse(PROGRAM).unwrap();
-        let mut relocated = Object::parse(PROGRAM).unwrap();
-        relocated.relocate_btf(&target).unwrap();
-        for (name, count) in [
-            ("enter_ioctl", 2),
-            ("exit_ioctl", 1),
-            ("enter_close", 1),
-            ("exit_close", 1),
-        ] {
+        check(
+            &target,
+            PROGRAM,
+            [
+                ("enter_ioctl", 2),
+                ("exit_ioctl", 1),
+                ("enter_close", 1),
+                ("exit_close", 1),
+            ],
+        );
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        {
+            let register = usize::from(cfg!(target_arch = "x86_64"));
+            check(
+                &target,
+                super::TARGETED,
+                [
+                    ("queue_enter", 2),
+                    ("started", register),
+                    ("stopped", register),
+                    ("released", register),
+                ],
+            );
+        }
+    }
+
+    fn check(target: &Btf, program: &[u8], functions: [(&str, usize); 4]) {
+        let original = Object::parse(program).unwrap();
+        let mut relocated = Object::parse(program).unwrap();
+        relocated.relocate_btf(target).unwrap();
+        for (name, count) in functions {
             let (key, function) = relocated
                 .functions
                 .iter()
