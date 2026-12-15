@@ -103,6 +103,11 @@ jobs:
           dbus-uuidgen --ensure=/etc/machine-id
           mkdir -p /run/dbus
           dbus-daemon --system --fork --nopidfile
+          # GNOME Shell uses this directory to detect logind. The CI container
+          # has no logind, so remove its empty seat directory to use the fallback.
+          if [[ -d /run/systemd/seats ]]; then
+            rmdir /run/systemd/seats
+          fi
           runtime_dir=$(mktemp -d)
           trap 'rm -rf -- "$runtime_dir"' EXIT
           chown lensguard-test "$runtime_dir"
