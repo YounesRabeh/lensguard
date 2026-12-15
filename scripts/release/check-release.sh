@@ -44,7 +44,12 @@ archive_version=$(unzip -p "$extension" metadata.json | jq -r '."version-name"')
         "$archive_version" "$version" >&2
     exit 1
 }
-unzip -p "$extension" metadata.json | jq -e '."shell-version" == ["50", "51"]' >/dev/null
+unzip -p "$extension" metadata.json |
+    jq -e --slurpfile source "$repo_root/extension/metadata.json" \
+        '."shell-version" == $source[0]."shell-version"' >/dev/null || {
+    printf '%s\n' 'check-release.sh: extension shell-version differs from source metadata' >&2
+    exit 1
+}
 extension_entries=$(unzip -Z1 "$extension")
 if rg -q '(^|/)(tests?|fixtures|mocks?)/|mockDataProvider|gnomeSmoke|gnomeScreenshot' \
     <<<"$extension_entries"; then

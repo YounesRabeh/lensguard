@@ -200,7 +200,7 @@ trusted-broker policy. Per-user Store extension files are never modified by nati
 - Linux with eBPF tracepoint and perf-event support
 - systemd system and user managers
 - a kernel policy that permits the package's bounded capabilities
-- GNOME Shell 50 or 51 for the extension
+- A GNOME Shell version listed in [the extension metadata](../extension/metadata.json)
 
 Secure Boot lockdown, SELinux/AppArmor policy, containers, or disabled unprivileged/perf BPF
 facilities can make the observer unavailable. LensGuard exposes the specific availability category

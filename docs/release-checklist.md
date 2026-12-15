@@ -3,7 +3,7 @@
 [< Back to LensGuard](../README.md)
 
 Release version: `<workspace version>`  
-Target packages: Ubuntu 26.04, Fedora 44, Arch Linux; GNOME Shell 50 and 51; x86_64
+Target packages: Ubuntu 26.04, Fedora 44, Arch Linux; [supported GNOME Shell releases](../extension/metadata.json); x86_64
 
 ## Version and source
 

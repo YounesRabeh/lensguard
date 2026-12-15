@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Architecture: @ARCHITECTURE@
 Installed-Size: @INSTALLED_SIZE@
-Depends: dbus, gnome-shell (>= 50), libc6 (>= 2.34), systemd
+Depends: dbus, gnome-shell (>= @MIN_GNOME_SHELL@), libc6 (>= 2.34), systemd
 Conflicts: lensguard-service
 Replaces: lensguard-service
 Maintainer: Younes Rabeh <younesrabeh@users.noreply.github.com>

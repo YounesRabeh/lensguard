@@ -82,7 +82,7 @@ build_arch_packages() {
         bash -lc '
             set -euo pipefail
             pacman --sync --refresh --sysupgrade --noconfirm --needed \
-                cargo rust clang pkgconf pipewire dbus gjs gnome-shell glib2 unzip git >&2
+                cargo rust clang pkgconf pipewire dbus gjs gnome-shell glib2 jq unzip git >&2
             useradd --create-home builder
             mkdir -p /build/lensguard
             cp -a /src/. /build/lensguard/

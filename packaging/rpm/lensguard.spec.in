@@ -15,7 +15,7 @@ BuildRequires:  rust
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  unzip
 Requires:       dbus
-Requires:       gnome-shell >= 50
+Requires:       gnome-shell >= @MIN_GNOME_SHELL@
 Requires:       systemd
 Conflicts:      lensguard-service
 

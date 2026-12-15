@@ -13,7 +13,7 @@ if [[ $output_dir != /* ]]; then
     output_dir=$PWD/$output_dir
 fi
 
-for command_name in awk date dpkg-deb du git gzip install mktemp sed strip; do
+for command_name in awk date dpkg-deb du git gzip install jq mktemp sed strip; do
     command -v "$command_name" >/dev/null || {
         printf 'package-deb.sh: required command not found: %s\n' "$command_name" >&2
         exit 1
@@ -22,6 +22,8 @@ done
 
 version=$("$repo_root/scripts/util/project-version.sh")
 [[ -n $version ]] || { printf '%s\n' 'package-deb.sh: could not read package version' >&2; exit 1; }
+
+minimum_shell_version=$(bash "$repo_root/scripts/util/minimum-shell-version.sh")
 
 case $(uname -m) in
     x86_64) architecture=amd64 ;;
@@ -76,6 +78,7 @@ build_package() {
     installed_size=$(du -sk "$stage_root/usr" | awk '{print $1}')
     sed \
         -e "s|@VERSION@|$version|g" \
+        -e "s|@MIN_GNOME_SHELL@|$minimum_shell_version|g" \
         -e "s|@ARCHITECTURE@|$architecture|g" \
         -e "s|@INSTALLED_SIZE@|$installed_size|g" \
         "$control_template" > "$stage_root/DEBIAN/control"

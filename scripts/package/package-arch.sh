@@ -13,7 +13,7 @@ if [[ $output_dir != /* ]]; then
     output_dir=$PWD/$output_dir
 fi
 
-for command_name in install makepkg mktemp sed sha256sum tar; do
+for command_name in install jq makepkg mktemp sed sha256sum tar; do
     command -v "$command_name" >/dev/null || {
         printf 'package-arch.sh: required command not found: %s\n' "$command_name" >&2
         exit 1
@@ -22,6 +22,8 @@ done
 
 version=$("$repo_root/scripts/util/project-version.sh")
 [[ -n $version ]] || { printf '%s\n' 'package-arch.sh: could not read package version' >&2; exit 1; }
+
+minimum_shell_version=$(bash "$repo_root/scripts/util/minimum-shell-version.sh")
 
 case $(uname -m) in
     x86_64|aarch64) architecture=$(uname -m) ;;
@@ -42,6 +44,7 @@ tar -C "$work_dir" -czf "$work_dir/lensguard-root.tar.gz" root
 archive_sha256=$(sha256sum "$work_dir/lensguard-root.tar.gz" | awk '{ print $1 }')
 sed \
     -e "s|@VERSION@|$version|g" \
+    -e "s|@MIN_GNOME_SHELL@|$minimum_shell_version|g" \
     -e "s|@ARCHITECTURE@|$architecture|g" \
     -e "s|@SHA256@|$archive_sha256|g" \
     "$repo_root/packaging/arch/PKGBUILD.in" > "$work_dir/PKGBUILD"

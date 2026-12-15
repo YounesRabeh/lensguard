@@ -13,7 +13,7 @@ if [[ $output_dir != /* ]]; then
     output_dir=$PWD/$output_dir
 fi
 
-for command_name in cargo git gzip install mktemp rpmbuild sed tar; do
+for command_name in cargo git gzip install jq mktemp rpmbuild sed tar; do
     command -v "$command_name" >/dev/null || {
         printf 'package-rpm.sh: required command not found: %s\n' "$command_name" >&2
         exit 1
@@ -39,6 +39,8 @@ mkdir -p -- \
     "$top_dir/SOURCES" \
     "$top_dir/SPECS" \
     "$top_dir/SRPMS"
+
+minimum_shell_version=$(bash "$repo_root/scripts/util/minimum-shell-version.sh")
 
 source_name=lensguard-$version
 source_root=$top_dir/$source_name
@@ -74,7 +76,8 @@ tar \
 
 rendered_spec=$top_dir/SPECS/lensguard.spec
 rendered_service_spec=$top_dir/SPECS/lensguard-service.spec
-sed "s|@VERSION@|$version|g" \
+sed -e "s|@VERSION@|$version|g" \
+    -e "s|@MIN_GNOME_SHELL@|$minimum_shell_version|g" \
     "$repo_root/packaging/rpm/lensguard.spec.in" > "$rendered_spec"
 sed "s|@VERSION@|$version|g" \
     "$repo_root/packaging/rpm/lensguard-service.spec.in" > "$rendered_service_spec"

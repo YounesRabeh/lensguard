@@ -66,3 +66,45 @@ jobs:
 
       - name: Run repository checks
         run: make check
+
+  gnome-shell-fedora:
+    name: GNOME Shell smoke test on Fedora 44
+    runs-on: ubuntu-24.04
+    container: fedora:44
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install GNOME Shell test dependencies
+        run: |
+          dnf install --assumeyes dbus-daemon dbus-tools gnome-shell jq mesa-dri-drivers \
+            ripgrep shadow-utils unzip util-linux
+
+      - name: Build and test the extension
+        shell: bash
+        run: |
+          shell_version=$(gnome-shell --version)
+          printf '%s\n' "$shell_version"
+          [[ $shell_version =~ ^GNOME\ Shell\ ([0-9]+)(\.|$) ]]
+          shell_major=${BASH_REMATCH[1]}
+          supported=$(jq -r --arg major "$shell_major" '."shell-version" | index($major) != null' \
+              extension/metadata.json)
+          if [[ $supported != true ]]; then
+            printf 'Skipping smoke test for unsupported GNOME Shell %s.\n' "$shell_major"
+            exit 0
+          fi
+          ./scripts/package/package-extension.sh dist
+
+          useradd --create-home lensguard-test
+          dbus-uuidgen --ensure=/etc/machine-id
+          mkdir -p /run/dbus
+          dbus-daemon --system --fork --nopidfile
+          runtime_dir=$(mktemp -d)
+          trap 'rm -rf -- "$runtime_dir"' EXIT
+          chown lensguard-test "$runtime_dir"
+          runuser -u lensguard-test -- env XDG_RUNTIME_DIR="$runtime_dir" \
+            LIBGL_ALWAYS_SOFTWARE=1 GIO_USE_VFS=local ./scripts/dev/smoke-extension.sh

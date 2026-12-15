@@ -4,7 +4,7 @@
 
   <p align="center">
     <img src="https://img.shields.io/badge/Platform-Linux-1793D1?style=for-the-badge&amp;logo=linux&amp;logoColor=white" alt="Platform: Linux">
-    <img src="https://img.shields.io/badge/GNOME_Shell-50%20%2F%2051-4A86CF?style=for-the-badge&amp;logo=gnome&amp;logoColor=white" alt="GNOME Shell 50 and 51">
+    <img src="https://img.shields.io/badge/Desktop-GNOME_Shell-4A86CF?style=for-the-badge&amp;logo=gnome&amp;logoColor=white" alt="GNOME Shell">
     <img src="https://img.shields.io/badge/License-GPL--3.0--or--later-3DA639?style=for-the-badge" alt="GPL-3.0-or-later license">
     <a href="https://github.com/YounesRabeh/lensguard/releases/latest"><img src="https://img.shields.io/badge/Download-Latest_Release-2EA44F?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download the latest release"></a>
     <a href="docs/README.md"><img src="https://img.shields.io/badge/Documentation%20Hub-0969DA?style=for-the-badge&amp;logo=mdbook&amp;logoColor=white" alt="Open the UPM209 ESP Extension documentation hub"></a>
@@ -92,7 +92,7 @@ Choose a guide by task, or browse the complete [documentation hub](docs/README.m
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024-000000?style=for-the-badge&amp;logo=rust&amp;logoColor=white" alt="Rust 2024"></a>
   <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript"><img src="https://img.shields.io/badge/JavaScript-ES2022-F7DF1E?style=for-the-badge&amp;logo=javascript&amp;logoColor=black" alt="JavaScript"></a>
   <a href="https://gjs.guide/"><img src="https://img.shields.io/badge/GJS-GNOME_JavaScript-4A86CF?style=for-the-badge&amp;logo=gnome&amp;logoColor=white" alt="GJS GNOME JavaScript"></a>
-  <a href="https://www.gnome.org/"><img src="https://img.shields.io/badge/GNOME_Shell-50%20%2F%2051-4A86CF?style=for-the-badge&amp;logo=gnome&amp;logoColor=white" alt="GNOME Shell 50 and 51"></a>
+  <a href="extension/metadata.json"><img src="https://img.shields.io/badge/Desktop-GNOME_Shell-4A86CF?style=for-the-badge&amp;logo=gnome&amp;logoColor=white" alt="GNOME Shell"></a>
   <a href="https://ebpf.io/"><img src="https://img.shields.io/badge/eBPF-Tracepoints-F15A24?style=for-the-badge&amp;logo=linux&amp;logoColor=white" alt="eBPF tracepoints"></a>
   <a href="https://www.freedesktop.org/wiki/Software/dbus/"><img src="https://img.shields.io/badge/D--Bus-Session_IPC-8B5CF6?style=for-the-badge" alt="D-Bus session IPC"></a>
   <a href="https://systemd.io/"><img src="https://img.shields.io/badge/systemd-Services-5B7C99?style=for-the-badge&amp;logo=systemd&amp;logoColor=white" alt="systemd services"></a>
