@@ -26,7 +26,7 @@
 ## Features
 
 - 📷 Detects confirmed direct V4L2 streaming after a successful `VIDIOC_STREAMON`.
-- 🛡️ Lists confirmed capture sessions by application and camera in GNOME Quick Settings.
+- 🛡️ Shows a camera icon in the GNOME top bar. Hover over it to see which apps and cameras are active.
 - 🤝 Leaves trusted desktop-broker sessions to GNOME, preventing duplicate indicators.
 - ⚠️ Makes monitoring failures and unknown activity visible instead of claiming the camera is idle.
 - 🔒 Handles metadata only, never frames, video buffers, command lines, or persistent history.
@@ -34,16 +34,6 @@
 LensGuard can list simultaneous direct V4L2 captures on separate cameras. A V4L2 stream has one
 direct owner at a time. LensGuard monitors capture and does not share the camera between apps.
 See the [Linux V4L2 documentation](https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/open.html#shared-data-streams).
-
-## Screenshots
-
-| Active direct-camera session | Quick Settings details |
-| --- | --- |
-| ![LensGuard showing a direct camera session](.github/assets/app-showcase.png) | ![LensGuard Quick Settings menu](.github/assets/menu-showcase.png) |
-
-| Application identification | Monitoring availability warning |
-| --- | --- |
-| ![LensGuard identifying Discord camera use](.github/assets/discord-example.png) | ![LensGuard monitoring warning](.github/assets/dbus-error.png) |
 
 ## Quick start
 

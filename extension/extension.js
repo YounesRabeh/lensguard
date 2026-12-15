@@ -16,8 +16,7 @@ export default class LensGuardExtension extends Extension {
         this._settings.connectObject(
             'changed', () => this._render(), this);
 
-        this._indicator = new LensGuardIndicator(
-            () => this.openPreferences());
+        this._indicator = new LensGuardIndicator();
         const quickSettings = Main.panel.statusArea.quickSettings;
         quickSettings.addExternalIndicator(this._indicator);
 
@@ -48,8 +47,6 @@ export default class LensGuardExtension extends Extension {
 
         // Preference changes can redraw the last snapshot right away.
         const preferences = readPreferences(this._settings);
-        this._indicator.render(
-            applyPreferencesToViewState(this._baseState, preferences),
-            preferences.showQuickSettingsTile);
+        this._indicator.render(applyPreferencesToViewState(this._baseState, preferences));
     }
 }

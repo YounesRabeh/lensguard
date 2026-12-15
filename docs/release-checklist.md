@@ -37,10 +37,10 @@ Target packages: Ubuntu 26.04, Fedora 44, Arch Linux; GNOME Shell 50 and 51; x86
 ## Manual release smoke
 
 - [ ] Representative Fedora/GNOME session tested.
-- [ ] Successful direct V4L2 stream-on produces exactly one indicator and application row.
+- [ ] Successful direct V4L2 stream-on shows the top-bar icon and one session in its tooltip.
 - [ ] Camera stop clears the final session and indicator.
 - [ ] Open/query and failed stream-on produce no session.
-- [ ] Trusted broker capture produces no LensGuard session or application row.
+- [ ] Trusted broker capture produces no LensGuard session.
 - [ ] Unknown ownership shows only the non-identifying diagnostic.
 - [ ] Observer loss interrupts sessions and reports unavailability.
 - [ ] V4L2 read-I/O and other remaining limitations are documented.

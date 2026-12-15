@@ -2,32 +2,11 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.lensguard"
           path="/org/gnome/shell/extensions/lensguard/">
-    <key name="show-quick-settings-tile" type="b">
-      <default>false</default>
-      <summary>Show the LensGuard Quick Settings tile</summary>
-      <description>
-        See which apps are using your cameras in Quick Settings.
-      </description>
-    </key>
-    <key name="show-panel-indicator" type="b">
-      <default>true</default>
-      <summary>Show the LensGuard panel icon</summary>
-      <description>
-        Show LensGuard's status icon in the GNOME top bar while retaining its Quick Settings menu.
-      </description>
-    </key>
-    <key name="show-observer-unavailable-warning" type="b">
-      <default>true</default>
-      <summary>Show camera monitoring warnings</summary>
-      <description>
-        Use warning language and an icon when the V4L2 observer is unavailable.
-      </description>
-    </key>
     <key name="show-indicator-during-observer-failure" type="b">
       <default>true</default>
-      <summary>Keep the status icon visible during monitoring failures</summary>
+      <summary>Show a warning when monitoring is unavailable</summary>
       <description>
-        Show a panel status icon while LensGuard cannot determine whether a camera is in use.
+        Show a warning icon in the top bar when LensGuard cannot monitor the camera.
       </description>
     </key>
   </schema>

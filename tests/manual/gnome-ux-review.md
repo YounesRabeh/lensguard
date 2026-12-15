@@ -1,5 +1,7 @@
 # GNOME UX review
 
+This is the historical Step 10 review. The current extension shows a top-bar icon and hover tooltip.
+
 Environment:
 
 - Fedora Linux 44 Workstation, GNOME Shell 50.3, GJS 1.88.1.

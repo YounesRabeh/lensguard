@@ -29,7 +29,7 @@ device ID, camera display name, monotonic start timestamp in nanoseconds, and PI
 - `Version` (`s`)
 
 Suppression properties are aggregate and non-identifying. Unknown activity never appears in
-`GetActiveSessions`, never creates an application row, and never sets `Active`.
+`GetActiveSessions`, never creates a session label, and never sets `Active`.
 
 Signals are `StateChanged(bub)`, `SessionStarted((ssssstu))`, `SessionStopped(s)`, and
 `ObserverStatusChanged(s)`. The authoritative introspection document is

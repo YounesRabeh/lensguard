@@ -88,7 +88,7 @@ env \
     XDG_CONFIG_HOME="$config_home" \
     GSETTINGS_BACKEND=keyfile \
     GSETTINGS_SCHEMA_DIR="$installed_extension/schemas" \
-    gsettings set org.gnome.shell.extensions.lensguard show-panel-indicator false
+    gsettings set org.gnome.shell.extensions.lensguard show-indicator-during-observer-failure false
 
 sha256sum "$installed_binary" "$installed_unit" "$installed_activation" \
     > "$test_root/first-install.sha256"
@@ -106,7 +106,7 @@ saved_preference=$(env \
     XDG_CONFIG_HOME="$config_home" \
     GSETTINGS_BACKEND=keyfile \
     GSETTINGS_SCHEMA_DIR="$installed_extension/schemas" \
-    gsettings get org.gnome.shell.extensions.lensguard show-panel-indicator)
+    gsettings get org.gnome.shell.extensions.lensguard show-indicator-during-observer-failure)
 [[ $saved_preference == false ]]
 [[ $(find "$data_home/gnome-shell/extensions" -mindepth 1 -maxdepth 1 -type d | wc -l) -eq 1 ]]
 

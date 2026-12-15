@@ -41,9 +41,7 @@ async function waitFor(predicate, message) {
 }
 
 function sessionLabels(lensGuardIndicator) {
-    return lensGuardIndicator._toggle._sessionSection
-        ._getMenuItems()
-        .map(item => item.label.text);
+    return lensGuardIndicator._tooltip.text.split('\n').slice(1);
 }
 
 export async function run() {
@@ -67,58 +65,24 @@ export async function run() {
         assert(extension,
             'GNOME Shell did not discover the packaged LensGuard extension');
         await waitFor(() => indicators().length === 1,
-            'extension did not add its Quick Settings indicator ' +
+            'extension did not add its top-bar indicator ' +
             `(state=${extension.state}, error=${extension.error ?? 'none'})`);
         settings = extension.stateObj?._settings;
         assert(settings,
             'loaded extension did not retain its GSettings instance');
-        settings.reset('show-observer-unavailable-warning');
         settings.reset('show-indicator-during-observer-failure');
-        settings.reset('show-panel-indicator');
-        settings.reset('show-quick-settings-tile');
-        assert(!indicator()._toggle.visible,
-            'Quick Settings tile is visible by default');
-        settings.set_boolean('show-quick-settings-tile', true);
-        await waitFor(() => indicator()._toggle.visible,
-            'Quick Settings tile preference did not apply live');
-        settings.set_boolean('show-quick-settings-tile', false);
-        await waitFor(() => !indicator()._toggle.visible,
-            'Quick Settings tile did not hide live');
-        settings.set_boolean('show-quick-settings-tile', true);
-        await waitFor(() => indicator()._toggle.visible,
-            'Quick Settings tile did not reappear live');
-        const preferencesItem = indicator()._toggle.menu
-            ._getMenuItems()
-            .find(item => item.name === 'lensguard-preferences');
-        assert(preferencesItem,
-            'Quick Settings menu does not expose Preferences');
-        assert(preferencesItem.accessible_name ===
-            'Open LensGuard preferences',
-        'Preferences action does not have a clear accessible name');
+        assert(indicator().quickSettingsItems.length === 0,
+            'LensGuard must only add a top-bar icon');
         assert(indicator()._statusIcon.visible,
             'missing service warning is not visible');
         assert(indicator()._statusIcon.icon_name === 'dialog-warning-symbolic',
             'missing service incorrectly uses the active camera icon');
-        assert(sessionLabels(indicator())[0] ===
-            'Install lensguard-service for your distribution.',
-        'missing service menu message is not useful');
-
-        settings.set_boolean('show-observer-unavailable-warning', false);
-        await waitFor(() =>
-            indicator()._statusIcon.icon_name ===
-                'dialog-information-symbolic',
-        'warning preference did not apply while the service was absent');
-        assert(sessionLabels(indicator())[0] ===
-            'Camera status is currently unavailable.',
-        'service-absence warning preference did not update the menu');
-        settings.set_boolean('show-observer-unavailable-warning', true);
-        await waitFor(() =>
-            indicator()._statusIcon.icon_name ===
-                'dialog-warning-symbolic',
-        'warning preference did not restore while the service was absent');
+        settings.set_boolean('show-indicator-during-observer-failure', false);
+        await waitFor(() => !indicator()._statusIcon.visible,
+            'turning warnings off did not hide the missing-service icon');
 
         await service.start();
-        await waitFor(() => indicator()._toggle.subtitle === 'No camera use detected',
+        await waitFor(() => indicator()._tooltip.text === 'No camera use detected',
             'initial empty D-Bus snapshot did not render inactive state');
         assert(!indicator()._statusIcon.visible,
             'inactive D-Bus state did not hide the top-bar icon');
@@ -127,17 +91,9 @@ export async function run() {
         await waitFor(() => indicator()._statusIcon.visible,
             'D-Bus start event did not show the top-bar icon');
 
-        settings.set_boolean('show-panel-indicator', false);
-        await waitFor(() => !indicator()._statusIcon.visible,
-            'panel icon preference did not hide the active-camera icon');
-        assert(indicator()._toggle.title === 'LensGuard' &&
-            indicator()._toggle.subtitle === 'Camera in use',
-            'hiding the panel icon incorrectly changed the Quick Settings state');
-        settings.set_boolean('show-panel-indicator', true);
-        await waitFor(() => indicator()._statusIcon.visible,
-            'panel icon preference did not restore the active-camera icon');
+        settings.set_boolean('show-indicator-during-observer-failure', true);
         let labels = sessionLabels(indicator());
-        assert(labels.length === 1, 'one-session D-Bus menu did not render one item');
+        assert(labels.length === 1, 'one-session D-Bus tooltip did not render one session');
         assert(labels[0] === 'Discord — Integrated Camera',
             `unexpected D-Bus session label: ${labels[0]}`);
 
@@ -149,12 +105,12 @@ export async function run() {
 
         service.startSession(meet);
         await waitFor(() => sessionLabels(indicator()).length === 2,
-            'multi-session D-Bus menu did not render two items');
+            'multi-session D-Bus tooltip did not render two sessions');
         labels = sessionLabels(indicator());
         assert(labels[0] === 'Discord — Integrated Camera',
-            'multi-session D-Bus menu order is not stable');
+            'multi-session D-Bus tooltip order is not stable');
         assert(labels[1] === 'Firefox (Google Meet) — USB Webcam',
-            'multi-session D-Bus menu omitted the second app/camera');
+            'multi-session D-Bus tooltip omitted the second app/camera');
 
         service.stopSession('discord');
         await waitFor(() => sessionLabels(indicator()).length === 1,
@@ -168,7 +124,7 @@ export async function run() {
 
         service.setObserverAvailable(false);
         await waitFor(() =>
-            indicator()._toggle.subtitle === 'Monitoring unavailable',
+            indicator()._tooltip.text === 'LensGuard: camera monitoring unavailable',
         'backend failure did not use the default warning presentation');
         assert(indicator()._statusIcon.visible,
             'backend warning icon is not visible by default');
@@ -179,21 +135,8 @@ export async function run() {
             'show-indicator-during-observer-failure', false);
         await waitFor(() => !indicator()._statusIcon.visible,
             'indicator visibility preference did not apply live');
-        assert(indicator()._toggle.subtitle === 'Monitoring unavailable',
-            'hiding the panel icon incorrectly erased the menu warning');
-
-        settings.set_boolean('show-observer-unavailable-warning', false);
-        settings.set_boolean('show-indicator-during-observer-failure', true);
-        await waitFor(() =>
-            indicator()._statusIcon.icon_name ===
-                'dialog-information-symbolic' &&
-            indicator()._statusIcon.visible,
-        'warning preference did not apply live');
-        assert(indicator()._toggle.subtitle === 'Monitoring unavailable',
-            'disabled warnings did not use neutral status language');
-        assert(sessionLabels(indicator())[0] ===
-            'Camera status is currently unavailable.',
-        'disabled warnings retained the warning menu message');
+        assert(indicator()._tooltip.text === 'LensGuard: camera monitoring unavailable',
+            'hiding the panel icon erased the tooltip warning');
 
         assert(Main.extensionManager.disableExtension(UUID),
             'disable failed during preference persistence test');
@@ -204,15 +147,14 @@ export async function run() {
         await waitFor(() => indicators().length === 1,
             'indicator missing after preference persistence enable');
         await waitFor(() =>
-            indicator()._toggle.subtitle === 'Monitoring unavailable',
-        're-enabling the extension did not preserve preferences');
-        assert(indicator()._statusIcon.visible,
-            'persisted backend indicator preference was lost');
+            indicator()._tooltip.text === 'LensGuard: camera monitoring unavailable',
+        'monitoring status did not return after re-enabling');
+        assert(!indicator()._statusIcon.visible,
+            're-enabling did not preserve the hidden warning preference');
 
-        settings.set_boolean('show-observer-unavailable-warning', true);
         settings.set_boolean('show-indicator-during-observer-failure', true);
         service.setObserverAvailable(true);
-        await waitFor(() => indicator()._toggle.subtitle === 'No camera use detected',
+        await waitFor(() => indicator()._tooltip.text === 'No camera use detected',
             'restoring the backend did not return to inactive state');
 
         service.startSession(discord);
@@ -220,7 +162,7 @@ export async function run() {
             'pre-restart session did not activate');
         service.stop();
         await waitFor(() =>
-            indicator()._toggle.subtitle === 'Service unavailable',
+            indicator()._tooltip.text === 'LensGuard: camera monitor service unavailable',
         'daemon disappearance did not clear stale UI');
         assert(indicator()._statusIcon.icon_name === 'dialog-warning-symbolic',
             'daemon disappearance retained the active camera icon');
@@ -250,10 +192,7 @@ export async function run() {
         await waitFor(() => indicators().length === 0,
             'indicator survived final disable');
     } finally {
-        settings?.reset('show-observer-unavailable-warning');
         settings?.reset('show-indicator-during-observer-failure');
-        settings?.reset('show-panel-indicator');
-        settings?.reset('show-quick-settings-tile');
         service.stop();
     }
 }

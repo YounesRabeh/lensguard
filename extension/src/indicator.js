@@ -4,104 +4,13 @@ import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-import {ViewStatus, formatSessionLabel} from './sessionModel.js';
-
-const QUICK_SETTINGS_SUBTITLES = Object.freeze({
-    [ViewStatus.ACTIVE]: 'Camera in use',
-    [ViewStatus.INACTIVE]: 'No camera use detected',
-    [ViewStatus.UNKNOWN_ACTIVITY]: 'Activity unknown',
-    [ViewStatus.OBSERVER_UNAVAILABLE]: 'Monitoring unavailable',
-    [ViewStatus.SERVICE_UNAVAILABLE]: 'Service unavailable',
-});
-
-const LensGuardToggle = GObject.registerClass(
-class LensGuardToggle extends QuickSettings.QuickMenuToggle {
-    constructor(openPreferences) {
-        super({
-            title: 'LensGuard',
-            subtitle: QUICK_SETTINGS_SUBTITLES[ViewStatus.INACTIVE],
-            iconName: 'camera-web-symbolic',
-            toggleMode: false,
-            menuButtonAccessibleName: 'See which apps are using your cameras',
-        });
-
-        this.name = 'lensguard-quick-toggle';
-        this._sessionSection = new PopupMenu.PopupMenuSection();
-        this.menu.addMenuItem(this._sessionSection);
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const preferencesItem = new PopupMenu.PopupMenuItem('Preferences');
-        preferencesItem.name = 'lensguard-preferences';
-        preferencesItem.accessible_name = 'Open LensGuard preferences';
-        preferencesItem.connect('activate', () => openPreferences());
-        this.menu.addMenuItem(preferencesItem);
-    }
-
-    render(state) {
-        this.title = 'LensGuard';
-        this.subtitle = QUICK_SETTINGS_SUBTITLES[state.status] ??
-            'Status unavailable';
-        this.iconName = state.panelIconName;
-        this.checked = state.cameraActive;
-        this.accessible_name = state.accessibleLabel;
-        this.menu.setHeader(
-            state.panelIconName,
-            state.title,
-            state.subtitle);
-
-        this._sessionSection.removeAll();
-        if (state.status === 'service-unavailable') {
-            this._addInformationItem(
-                state.observerWarningVisible
-                    ? 'Install lensguard-service for your distribution.'
-                    : 'Camera status is currently unavailable.');
-            return;
-        }
-
-        if (state.status === 'observer-unavailable') {
-            this._addInformationItem(
-                state.observerWarningVisible
-                    ? `V4L2 observer: ${state.observerAvailability}`
-                    : 'Camera status is currently unavailable.');
-            return;
-        }
-
-        if (state.unknownCameraActivity)
-            this._addInformationItem('Unknown camera activity');
-
-        if (state.sessions.length === 0) {
-            if (!state.unknownCameraActivity)
-                this._addInformationItem('No camera use detected.');
-            return;
-        }
-
-        state.sessions.forEach((session, index) => {
-            const item = new PopupMenu.PopupMenuItem(
-                formatSessionLabel(session),
-                {reactive: false, can_focus: false});
-            item.name = `lensguard-session-${index}`;
-            item.accessible_name =
-                `${session.applicationName}, camera ${session.cameraName}`;
-            this._sessionSection.addMenuItem(item);
-        });
-    }
-
-    _addInformationItem(text) {
-        const item = new PopupMenu.PopupMenuItem(
-            text,
-            {reactive: false, can_focus: false});
-        item.name = 'lensguard-status-message';
-        item.accessible_name = text;
-        this._sessionSection.addMenuItem(item);
-    }
-});
+import {formatSessionLabel} from './sessionModel.js';
 
 export const LensGuardIndicator = GObject.registerClass(
 class LensGuardIndicator extends QuickSettings.SystemIndicator {
-    constructor(openPreferences) {
+    constructor() {
         super();
 
         this.name = 'lensguard-indicator';
@@ -114,9 +23,6 @@ class LensGuardIndicator extends QuickSettings.SystemIndicator {
         this._statusIcon.add_style_class_name('privacy-indicator');
         this._statusIcon.hide();
 
-        this._toggle = new LensGuardToggle(openPreferences);
-        this.quickSettingsItems.push(this._toggle);
-
         this._tooltip = new St.Label({
             style_class: 'dash-label lensguard-tooltip',
             text: 'LensGuard camera status',
@@ -126,13 +32,11 @@ class LensGuardIndicator extends QuickSettings.SystemIndicator {
         this.connect('notify::hover', () => this._syncTooltip());
     }
 
-    render(state, quickSettingsVisible = false) {
+    render(state) {
         this._statusIcon.icon_name = state.panelIconName;
         this._statusIcon.accessible_name = state.accessibleLabel;
         this._statusIcon.visible = state.panelIconVisible;
-        this._tooltip.text = state.tooltip;
-        this._toggle.visible = quickSettingsVisible;
-        this._toggle.render(state);
+        this._tooltip.text = [state.tooltip, ...state.sessions.map(formatSessionLabel)].join('\n');
         this._syncTooltip();
     }
 
@@ -161,8 +65,6 @@ class LensGuardIndicator extends QuickSettings.SystemIndicator {
     destroy() {
         this._tooltip?.destroy();
         this._tooltip = null;
-        this.quickSettingsItems.forEach(item => item.destroy());
-        this.quickSettingsItems = [];
         super.destroy();
     }
 });

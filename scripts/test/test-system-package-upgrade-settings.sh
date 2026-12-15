@@ -28,11 +28,11 @@ run_gsettings() {
 }
 
 if [[ $mode == write ]]; then
-    run_gsettings set "$schema_id" show-panel-indicator false
-    [[ $(run_gsettings get "$schema_id" show-panel-indicator) == false ]]
+    run_gsettings set "$schema_id" show-indicator-during-observer-failure false
+    [[ $(run_gsettings get "$schema_id" show-indicator-during-observer-failure) == false ]]
     printf '%s\n' 'Stored pre-upgrade LensGuard preference.'
 else
-    [[ $(run_gsettings get "$schema_id" show-panel-indicator) == false ]] || {
+    [[ $(run_gsettings get "$schema_id" show-indicator-during-observer-failure) == false ]] || {
         printf '%s\n' 'LensGuard preference did not survive package upgrade' >&2
         exit 1
     }

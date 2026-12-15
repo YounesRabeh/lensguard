@@ -41,9 +41,7 @@ async function waitFor(predicate, message) {
 }
 
 function sessionLabels() {
-    return indicator()._toggle._sessionSection
-        ._getMenuItems()
-        .map(item => item.label.text);
+    return indicator()._tooltip.text.split('\n').slice(1);
 }
 
 async function captureScreenshot(path) {
@@ -65,13 +63,6 @@ async function captureScreenshot(path) {
     });
 }
 
-async function openLensGuardMenu() {
-    Main.panel.statusArea.quickSettings.menu.open();
-    await Scripting.sleep(100);
-    indicator()._toggle.menu.open();
-    await Scripting.sleep(150);
-}
-
 export async function run() {
     const outputDir = GLib.getenv('LENSGUARD_SCREENSHOT_DIR');
     assert(outputDir, 'LENSGUARD_SCREENSHOT_DIR is not set');
@@ -85,7 +76,7 @@ export async function run() {
         }),
         createSessionTuple({
             sessionId: 'meeting',
-            applicationName: 'Firefox — Weekly design review with a deliberately long meeting title that remains bounded in the menu',
+            applicationName: 'Firefox — Weekly design review with a deliberately long meeting title',
             deviceName: 'USB Webcam',
         }),
         createSessionTuple({
@@ -101,33 +92,25 @@ export async function run() {
             'GNOME Shell did not discover the packaged LensGuard extension');
         await waitFor(() => {
             try {
-                return indicator()._toggle !== null;
+                return indicator()._statusIcon !== null;
             } catch {
                 return false;
             }
         }, 'extension did not add its indicator');
-        extension.stateObj._settings.set_boolean(
-            'show-quick-settings-tile', true);
-        await waitFor(() => indicator()._toggle.visible,
-            'Quick Settings tile did not become visible');
-
         await service.start(sessions);
         await waitFor(() => sessionLabels().length === 3,
             'multi-session screenshot state did not render');
         assert(sessionLabels().some(label =>
             label === 'Unknown application — Unknown camera'),
         'missing metadata fallback did not render');
-        await openLensGuardMenu();
         await captureScreenshot(`${outputDir}/step10-active-sessions.png`);
 
         service.setObserverAvailable(false);
         await waitFor(() =>
-            indicator()._toggle.subtitle === 'Monitoring unavailable',
+            indicator()._tooltip.text === 'LensGuard: camera monitoring unavailable',
         'backend screenshot state did not render');
-        await openLensGuardMenu();
         await captureScreenshot(`${outputDir}/step10-backend-unavailable.png`);
 
-        Main.panel.statusArea.quickSettings.menu.close();
         assert(Main.extensionManager.disableExtension(UUID),
             'final extension disable failed');
     } finally {
